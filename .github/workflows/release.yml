@@ -1,0 +1,69 @@
+name: Prepare release draft
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (vMAJOR.MINOR.PATCH)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: xcode-27
+    environment: release
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag }}
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.12'
+          enable-cache: false
+      - name: Check release version and test
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version="$(xcodebuild -project UnlimitedSVG.xcodeproj -scheme UnlimitedSVG -showBuildSettings -json | jq -er '.[0].buildSettings.MARKETING_VERSION')"
+          [[ "$RELEASE_TAG" == "v$version" ]]
+          swift test
+      - name: Sign and notarize
+        env:
+          SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${SIGN_IDENTITY:?}" "${CERTIFICATE:?}" "${CERTIFICATE_PASSWORD:?}" "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER:?}"
+          signing="$(mktemp -d "$RUNNER_TEMP/unlimitedsvg.XXXXXX")"
+          keychain="$signing/release.keychain-db"
+          password="$(openssl rand -hex 32)"
+          trap 'security delete-keychain "$keychain" >/dev/null 2>&1 || true; rm -rf "$signing"' EXIT
+          printf '%s' "$CERTIFICATE" | base64 -D > "$signing/certificate.p12"
+          printf '%s' "$NOTARY_KEY" | base64 -D > "$signing/AuthKey.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$signing/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          xcrun notarytool store-credentials UnlimitedSVG-Release --keychain "$keychain" \
+            --key "$signing/AuthKey.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER"
+          export NOTARY_PROFILE=UnlimitedSVG-Release
+          export NOTARY_KEYCHAIN="$keychain"
+          scripts/build-app.sh
+          scripts/package-dmg.sh
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$RELEASE_TAG" --verify-tag --draft --generate-notes \
+            --title "Unlimited SVG $RELEASE_TAG" dist/UnlimitedSVG.dmg dist/UnlimitedSVG.dmg.sha256

@@ -1,0 +1,29 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with:
+          version: '0.13.12'
+          enable-cache: false
+      - run: swift test
+      - run: scripts/build-app.sh
+      - run: scripts/package-dmg.sh
+      - uses: actions/upload-artifact@v6
+        with:
+          name: UnlimitedSVG-local-test-dmg
+          path: |
+            dist/UnlimitedSVG.dmg
+            dist/UnlimitedSVG.dmg.sha256
+          if-no-files-found: error
