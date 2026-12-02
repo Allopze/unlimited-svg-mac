@@ -7,10 +7,13 @@ import UniformTypeIdentifiers
 
 struct InputImage: Sendable {
     let name: String
+    let fileName: String
+    let pixelWidth: Int
+    let pixelHeight: Int
     let data: Data
     let preview: CGImage
 
-    static func read(_ data: Data, name: String) throws -> Self {
+    static func read(_ data: Data, name: String, fileName: String) throws -> Self {
         guard data.count <= 32 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -23,11 +26,16 @@ struct InputImage: Sendable {
                   kCGImageSourceThumbnailMaxPixelSize: 2_048
               ] as CFDictionary)
         else { throw WorkspaceError.image }
+        let orientation = (properties[kCGImagePropertyOrientation] as? Int) ?? 1
+        let swapsAxes = (5...8).contains(orientation)
+        let pixelWidth = swapsAxes ? height : width
+        let pixelHeight = swapsAxes ? width : height
         let supportedByPillow: Set<String> = ["public.png", "public.jpeg", "com.compuserve.gif",
                                               "public.tiff", "com.microsoft.bmp", "org.webmproject.webp",
                                               "public.avif", "public.jpeg-2000"]
         if let type = CGImageSourceGetType(source), supportedByPillow.contains(type as String) {
-            return .init(name: name, data: data, preview: image)
+            return .init(name: name, fileName: fileName, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
+                         data: data, preview: image)
         }
         let png = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
@@ -35,7 +43,8 @@ struct InputImage: Sendable {
         }
         CGImageDestinationAddImage(destination, image, nil)
         guard CGImageDestinationFinalize(destination) else { throw WorkspaceError.image }
-        return .init(name: name, data: png as Data, preview: image)
+        return .init(name: name, fileName: fileName, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
+                     data: png as Data, preview: image)
     }
 }
 
@@ -78,6 +87,7 @@ final class Workspace {
     private(set) var exportable: String?
     private(set) var metrics: InferenceMetrics?
     private(set) var readingImage = false
+    private(set) var copyConfirmation: UUID?
     var showingModels = false
     var showSource = false
     var checkerboard = true
@@ -112,6 +122,7 @@ final class Workspace {
     var managing: Bool { refreshTask != nil || downloadTask != nil }
     var working: Bool { busy || managing || readingImage }
     var canGenerate: Bool { supported && !working && !readingImage && image != nil && entry.flatMap { readyModels[$0.id] } != nil }
+    var canCopy: Bool { exportable != nil || !raw.isEmpty }
 
     func text(_ key: String.LocalizationValue) -> String {
         if language == .system { return String(localized: key) }
@@ -147,7 +158,8 @@ final class Workspace {
         loadImage {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size <= 32 * 1024 * 1024 else { throw WorkspaceError.image }
-            return try InputImage.read(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent)
+            return try InputImage.read(Data(contentsOf: url), name: url.deletingPathExtension().lastPathComponent,
+                                       fileName: url.lastPathComponent)
         }
     }
 
@@ -157,7 +169,7 @@ final class Workspace {
             loadImage(url)
         } else if let bytes = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
             let name = text("Pasted Image")
-            loadImage { try InputImage.read(bytes, name: name) }
+            loadImage { try InputImage.read(bytes, name: name, fileName: name) }
         } else {
             issue = WorkspaceError.image
         }
@@ -233,9 +245,9 @@ final class Workspace {
         case .loaded, .encoding: activity = .encoding
         case .streaming(let source, let metrics, let document):
             self.metrics = metrics
-            raw = document?.source ?? source
+            if raw != source { raw = source }
             if let svg = document?.preview { preview = svg }
-            activity = .generating
+            if activity != .generating { activity = .generating }
         }
     }
 
@@ -254,12 +266,13 @@ final class Workspace {
         preview = nil
         exportable = nil
         metrics = nil
+        copyConfirmation = nil
     }
 
     func copy() {
-        guard !busy, let source = exportable ?? (raw.isEmpty ? nil : raw) else { return }
+        guard let source = exportable ?? (raw.isEmpty ? nil : raw) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(source, forType: .string)
+        if NSPasteboard.general.setString(source, forType: .string) { copyConfirmation = UUID() }
     }
 
     func export() {

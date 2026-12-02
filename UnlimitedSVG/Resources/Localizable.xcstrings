@@ -1,6 +1,266 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Model": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "模型"
+          }
+        }
+      }
+    },
+    "Manage Models…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理模型…"
+          }
+        }
+      }
+    },
+    "Select or manage models": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择或管理模型"
+          }
+        }
+      }
+    },
+    "%@ × %@ px": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ × %@ 像素"
+          }
+        }
+      }
+    },
+    "Drop an image": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖入图片"
+          }
+        }
+      }
+    },
+    "PNG, JPEG, HEIC, WebP, TIFF and more": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 PNG、JPEG、HEIC、WebP、TIFF 等格式"
+          }
+        }
+      }
+    },
+    "Choose Image…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择图片…"
+          }
+        }
+      }
+    },
+    "or press ⌘V to paste an image": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "或按 ⌘V 粘贴图片"
+          }
+        }
+      }
+    },
+    "SVG Source Copied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 SVG 源码"
+          }
+        }
+      }
+    },
+    "SVG Source": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVG 源码"
+          }
+        }
+      }
+    },
+    "SVG Preview": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVG 预览"
+          }
+        }
+      }
+    },
+    "View Source": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "查看源码"
+          }
+        }
+      }
+    },
+    "Import an image to generate an SVG": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导入图片后即可生成 SVG"
+          }
+        }
+      }
+    },
+    "Ready to convert": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可以开始转换"
+          }
+        }
+      }
+    },
+    "Switch to Source to follow the live output.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换到「源码」即可查看实时输出。"
+          }
+        }
+      }
+    },
+    "The available source was kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保留可用的源码。"
+          }
+        }
+      }
+    },
+    "Choose an available model to generate an SVG.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择可用的模型后即可生成 SVG。"
+          }
+        }
+      }
+    },
+    "Click Generate SVG to start converting.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "点击「生成 SVG」开始转换。"
+          }
+        }
+      }
+    },
+    "Generation time": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成耗时"
+          }
+        }
+      }
+    },
+    "Tokens per second": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "每秒生成的 Token 数"
+          }
+        }
+      }
+    },
+    "Incomplete SVG": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SVG 不完整"
+          }
+        }
+      }
+    },
+    "Repetition detected": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "检测到重复输出"
+          }
+        }
+      }
+    },
+    "Generation stopped": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止生成"
+          }
+        }
+      }
+    },
+    "Generation failed": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成失败"
+          }
+        }
+      }
+    },
+    "No usable SVG was generated.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未生成可用的 SVG。"
+          }
+        }
+      }
+    },
+    "Generation ended before a usable SVG was available.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "生成已结束，未得到可用的 SVG。"
+          }
+        }
+      }
+    },
     "Open Image…": {
       "localizations": {
         "zh-Hans": {

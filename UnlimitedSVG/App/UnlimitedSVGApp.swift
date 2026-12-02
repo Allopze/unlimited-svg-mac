@@ -13,6 +13,8 @@ struct UnlimitedSVGApp: App {
                 .onOpenURL { workspace.loadImage($0) }
         }
         .defaultSize(width: 1_080, height: 670)
+        .windowResizability(.contentMinSize)
+        .windowToolbarLabelStyle(fixed: .titleAndIcon)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(workspace.text("Open Image…"), action: workspace.openImage)
@@ -28,7 +30,7 @@ struct UnlimitedSVGApp: App {
                     .disabled(workspace.exportable == nil || workspace.busy)
                 Button(workspace.text("Copy SVG Source"), action: workspace.copy)
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabled(workspace.raw.isEmpty || workspace.busy)
+                    .disabled(!workspace.canCopy)
             }
             CommandMenu(workspace.text("Conversion")) {
                 Button(workspace.text("Generate SVG"), action: workspace.generate)
@@ -36,7 +38,7 @@ struct UnlimitedSVGApp: App {
                     .disabled(!workspace.canGenerate)
                 Button(workspace.text("Stop Generation"), action: workspace.stop)
                     .keyboardShortcut(.escape, modifiers: [])
-                    .disabled(!workspace.busy)
+                    .disabled(!workspace.busy || workspace.activity == .stopping)
                 Divider()
                 Button(workspace.text("Fit to Window")) { workspace.zoom = 1 }
                     .keyboardShortcut("0")
