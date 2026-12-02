@@ -112,12 +112,6 @@ public actor ModelStore {
         try remove(downloads.appending(path: entry.id))
     }
 
-    public func cleanTemporaryImages() {
-        let fm = FileManager.default
-        let files = (try? fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.lastPathComponent.hasPrefix("input-") { try? remove(file) }
-    }
-
     public func clearDownloads() throws {
         guard !installing else { throw ModelError.occupied }
         try remove(downloads)

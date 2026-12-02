@@ -13,11 +13,11 @@ jobs:
     runs-on: xcode-27
     steps:
       - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: '0.13.12'
-          enable-cache: false
-      - run: swift test
+      - name: Prepare Metal toolchain
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          scripts/check-toolchain.sh
+      - run: scripts/test.sh
       - run: scripts/build-app.sh
       - run: scripts/package-dmg.sh
       - uses: actions/upload-artifact@v6

@@ -1,90 +1,63 @@
 # Build and release
 
-GitHub repository name `unlimited-svg-mac`.
-
-> Native macOS app for Unlimited-SVG, powered by MLX. Turn images into SVGs locally on Apple Silicon.
-
-The scheme and product are `UnlimitedSVG`. The bundle identifier is `com.chenlongapps.unlimitedsvg`, and Finder displays **Unlimited SVG**.
+The Xcode scheme and executable are `UnlimitedSVG`. Finder displays **Unlimited SVG** and the bundle identifier is `com.chenlongapps.unlimitedsvg`.
 
 ## Local build
 
-Run the following from an Apple Silicon Mac with macOS 27 or later, Xcode 27 and uv 0.13.12.
+Use Apple Silicon, macOS 27 or later and Xcode 27. Verify your selected Xcode and its Metal compiler.
 
 ```sh
-swift test
+scripts/check-toolchain.sh
+```
+
+If Xcode reports a missing Metal Toolchain, install it from **Xcode → Settings → Components**, or run `xcodebuild -downloadComponent MetalToolchain` in Terminal. The build script checks for the component before starting. Xcode compiles the shaders shipped with MLX Swift and copies the resulting library into the app. [Apple's Xcode component documentation](https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components)
+
+```sh
+scripts/test.sh
 scripts/build-app.sh
 scripts/package-dmg.sh
 (cd dist && shasum -a 256 -c UnlimitedSVG.dmg.sha256)
 ```
 
-`scripts/build-app.sh` builds the Xcode target, stages a relocatable CPython 3.12.16 plus the arm64 wheels in `scripts/runtime.lock`, collects notices, signs nested code and verifies the assembled bundle. The local signing default is ad hoc. The DMG produced in that mode is a development artifact. `BUILD_OUTPUT` can point to a different destination.
+Xcode resolves MLX Swift 0.33.0 and Swift Numerics 1.1.1 using the lockfile. MLX Swift's pinned sources include its MLX and MLX C submodules. Build and test through Xcode, which compiles the Metal sources in Swift packages. The scripts apply `Config/Metal.xcconfig` to all targets, including package targets, to match MLX's arithmetic mode. For the same settings in the Xcode UI, launch Xcode with `XCODE_XCCONFIG_FILE` set to the absolute path of that file. [MLX Swift build instructions](https://github.com/ml-explore/mlx-swift/tree/0.33.0#xcodebuild)
 
-If the legacy checkout is in the sibling `unlimited-svg` directory, run this from `unlimited-svg-mac` to reuse its installed Python and locked wheels.
+`scripts/build-app.sh` builds Release, verifies that the MLX Metal library is present, adds license notices, and signs and verifies the assembly. The default signature is ad hoc and the resulting DMG is for local testing. Set `BUILD_OUTPUT` to use a separate directory.
 
-```sh
-legacy="$(cd ../unlimited-svg && pwd)"
-RUNTIME_PYTHON_ROOT="$legacy/.runtime/python/cpython-3.12-macos-aarch64-none" \
-RUNTIME_SITE_PACKAGES="$legacy/.venv/lib/python3.12/site-packages" \
-scripts/build-app.sh
-```
+## Real-model tests
 
-Versions are checked against the runtime lock. Neither path is written into the product. Model weights are independent of the Python build path.
-
-## GPU test and model source probe
-
-The regular suite uses tiny fixtures and a simulated URL session. On a physical Apple Silicon Mac, use a verified checkpoint and a local raster image to exercise the same Swift inference controller and the worker inside a built application.
+On a physical Apple Silicon Mac, run `scripts/test.sh build-for-testing`. Then run the compiled bundle with already downloaded checkpoints. You can set either or both model folders. The tests verify catalog hashes, weight loading, tokenizer parity, generation, cancellation and model switching. The test bundle contains small raster fixtures and reference token sequences.
 
 ```sh
-legacy="$(cd ../unlimited-svg && pwd)"
-UNLIMITEDSVG_TEST_APP="$PWD/dist/UnlimitedSVG.app" \
-UNLIMITEDSVG_TEST_MODEL="$legacy/models/Unlimited-SVG-MLX-Q8" \
-UNLIMITEDSVG_TEST_IMAGE="/absolute/path/input.png" \
-UNLIMITEDSVG_TEST_OUTPUT="/tmp/unlimited-svg-test.svg" \
-swift test --filter realModelConversion
-
-UNLIMITEDSVG_TEST_NETWORK=1 swift test --filter liveWeightProbes
-
-UNLIMITEDSVG_TEST_FALLBACK=1 \
-UNLIMITEDSVG_TEST_MODEL="$legacy/models/Unlimited-SVG-MLX-Q8" \
-swift test --filter liveFallbackInstallsFromVerifiedCache
+UNLIMITEDSVG_TEST_Q8="/absolute/path/Unlimited-SVG-MLX-Q8" \
+UNLIMITEDSVG_TEST_BF16="/absolute/path/Unlimited-SVG-MLX-BF16" \
+xcrun xctest .build/xcode/Build/Products/Debug/UnlimitedSVGTests.xctest
 ```
 
-To test the packaged runtime, mount the DMG read-only and set `UNLIMITEDSVG_TEST_APP` to the mounted app. For BF16, set `UNLIMITEDSVG_TEST_MODEL` to the path of a verified `Unlimited-SVG-MLX-BF16` folder. In the app, use **Import…** to reuse either checkpoint in place. The inference test reports loading time, first-token latency, generation time, token count, TPS, MLX peak allocation and worker peak RSS. The network test performs small ranged GETs to the pinned weight URLs. The live fallback test stages already available Q8 shards and downloads the missing config via the normal Auto flow. Use a physical Mac for GPU validation because runner GPU availability varies.
+To compare intermediate tensors, set `UNLIMITEDSVG_TEST_REFERENCES` to a directory containing `q8/ref.safetensors` and/or `bf16/ref.safetensors` for the selected checkpoint and the mountains fixture. Each reference contains `normalized`, `sam`, `clip`, `projected`, `prefix`, and `logits`. The ordinary real-model run compares tokens and source SVG using the checked-in references.
+
+Set `UNLIMITEDSVG_TEST_NETWORK=1` to run ranged GETs against the pinned checkpoint URLs. With `UNLIMITEDSVG_TEST_FALLBACK=1` and a local Q8 checkpoint, the test stages existing shards and downloads the missing config through the Auto flow.
+
+To test installation, mount the DMG, drag the app to Applications, launch it and use **Import…** to select a verified model. Disconnect networking and convert a local image to check offline inference.
 
 ## Developer ID distribution
 
-Install an Apple Developer ID Application certificate and configure a `notarytool` keychain profile. Use the same Developer ID signing identity for the bundle and DMG.
+Install an Apple Developer ID Application certificate and configure a `notarytool` keychain profile. Use the same identity for the app and DMG.
 
 ```sh
 export SIGN_IDENTITY='Developer ID Application: Name (TEAMID)'
 export NOTARY_PROFILE='UnlimitedSVG-Release'
 scripts/build-app.sh
 scripts/package-dmg.sh
-(cd dist && shasum -a 256 -c UnlimitedSVG.dmg.sha256)
 ```
 
-The packaging script submits the app and the disk image to Apple, staples and validates both, and assesses the disk image in Gatekeeper. Before publishing, mount the signed image and test dragging the app to Applications, launching on a clean Apple Silicon macOS 27 machine, downloading a model and converting a local image. [Apple’s notarization documentation](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
+The packaging script submits the app and disk image to Apple, staples and validates both, and assesses the image in Gatekeeper. [Apple's notarization documentation](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)
 
-GitHub Actions builds and tests on the `xcode-27` runner. The release workflow is manual and creates a **draft** for an existing version tag matching `MARKETING_VERSION`. Configure the protected `release` environment and these secrets.
+GitHub Actions uses an Apple Silicon `xcode-27` runner. It checks the Metal compiler and provisions it on the ephemeral runner if needed. The manual release workflow creates a draft for an existing `vMAJOR.MINOR.PATCH` tag matching `MARKETING_VERSION`. Configure the protected `release` environment and its secrets.
 
 - `APPLE_SIGN_IDENTITY`
 - `APPLE_CERTIFICATE_P12_BASE64` and `APPLE_CERTIFICATE_PASSWORD`
-- `APPLE_NOTARY_KEY_P8_BASE64`, `APPLE_NOTARY_KEY_ID` and `APPLE_NOTARY_ISSUER_ID`
-
-A maintainer publishes the draft after reviewing the signed `UnlimitedSVG.dmg`, the SHA‑256 file and the clean-install results.
+- `APPLE_NOTARY_KEY_P8_BASE64`, `APPLE_NOTARY_KEY_ID`, and `APPLE_NOTARY_ISSUER_ID`
 
 ## Data layout
 
-`Models/` holds managed models by default. A custom location uses an `UnlimitedSVG Models` subdirectory. Import keeps a reference to the verified folder. `Downloads/` holds verified shards and per-source partial transfers during installation. `Cache/` holds the local validation receipts and image files used by the worker during conversion. Existing downloads will stream from local disk on later launches after validation.
-
-Changing the configured model location leaves downloads in the previous location. To remove those downloads using Settings, select the previous location first. The worker starts on demand and releases its model after five idle minutes or when the app changes models.
-
-If the legacy uv cache already contains the locked wheels, stage its managed CPython and use the cache for an offline build. The installed-Python example above skips uv entirely.
-
-```sh
-legacy="$(cd ../unlimited-svg && pwd)"
-managed_python=cpython-3.12.16-macos-aarch64-none
-mkdir -p .build/python
-ditto "$legacy/.runtime/python/$managed_python" ".build/python/$managed_python"
-UV_OFFLINE=1 RUNTIME_UV_CACHE_DIR="$legacy/.cache/uv" scripts/build-app.sh
-```
+`Models/` holds managed checkpoints by default. A custom location uses an `UnlimitedSVG Models` subdirectory. Import records a reference to a verified folder. `Downloads/` holds verified shards and partial transfers. `Cache/` holds local integrity receipts. Changing the configured location leaves previous downloads at their original location.

@@ -12,7 +12,7 @@ Unlimited SVG 是 Baidu Unlimited-SVG 的非官方 macOS 原生客户端。它�
 
 ## 安装与使用
 
-需要 **Apple Silicon Mac 和 macOS 27 或更新版本**。内置的 MLX Metal 二进制文件要求 macOS 27。建议使用配有 16 GB 统一内存的 Mac。
+需要 **Apple Silicon Mac 和 macOS 27 或更新版本**。建议使用配有 16 GB 统一内存的 Mac。
 
 正式发布后，从 GitHub Releases 下载已签名和公证的 `UnlimitedSVG.dmg`，打开并将 `UnlimitedSVG.app` 拖入「应用程序」。开发者也可以从源码构建本地验证包。
 
@@ -31,18 +31,18 @@ Unlimited SVG 是 Baidu Unlimited-SVG 的非官方 macOS 原生客户端。它�
 
 ## 构建与测试
 
-源码开发需要 Xcode 27 和 [uv](https://docs.astral.sh/uv/)。打包脚本会将固定版本的 Python 和推理依赖嵌入应用。首次构建时从 Python Build Standalone 和 PyPI 获取这些构建依赖。
+源码构建需要 Xcode 27 和其 Metal Toolchain。Xcode 会按锁定版本解析 Swift Package，并编译 MLX 所需的 Metal 着色器。
 
 ```sh
-swift test
+scripts/test.sh
 scripts/build-app.sh
 scripts/package-dmg.sh
 ```
 
-本地验证产物为 `dist/UnlimitedSVG.app` 与 `dist/UnlimitedSVG.dmg`。也可在 Xcode 中编译 SwiftUI 界面以进行开发调试。已有构建依赖复用、GPU 集成测试、签名、公证及发布草稿流程见[开发与发布说明](docs/build-release.md)。
+本地验证产物为 `dist/UnlimitedSVG.app` 与 `dist/UnlimitedSVG.dmg`。也可在 Xcode 中编译 SwiftUI 界面以进行开发调试。Metal 配置、GPU 集成测试、签名、公证及发布草稿流程见[开发与发布说明](docs/build-release.md)。
 
 ## 架构与署名
 
-Swift 负责 macOS 界面、图片导入与预览、下载、校验、推理调度及 SVG 处理。内置的 Python MLX worker 按需启动，运行参考推理实现，并通过私有标准输入输出传递消息。WebKit 仅在图片模式下渲染经过清理的 SVG。原生迁移评估见[推理实现说明](docs/inference.md)。
+SwiftUI 提供工作区，Swift Package 负责模型管理和进程内推理。ImageIO 解码输入图片，MLX Swift 通过 Metal 运行 Q8 或 BF16 模型，WebKit 在图片模式下渲染经过清理的 SVG。详见[原生推理架构](docs/inference.md)。
 
 原始模型由 [Baidu](https://github.com/baidu/Unlimited-SVG) 发布，MLX 实现与模型转换由 [Anionex](https://github.com/Anionex/unlimited-svg-mlx) 提供。应用采用 [MIT 许可证](LICENSE)。来源及许可详见[第三方声明](THIRD_PARTY_NOTICES.md)。

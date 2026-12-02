@@ -1,0 +1,4 @@
+// Use the same Metal floating-point mode as MLX's native CMake shader build.
+MTL_FAST_MATH = NO
+
+ARCHS = arm64

@@ -12,7 +12,7 @@ Unlimited SVG is an unofficial, native macOS client for Baidu’s Unlimited-SVG.
 
 ## Install and use
 
-Requires an **Apple Silicon Mac with macOS 27 or later**. The bundled MLX Metal binary requires macOS 27. We recommend 16 GB of unified memory for the available checkpoints.
+Requires an **Apple Silicon Mac with macOS 27 or later**. We recommend 16 GB of unified memory for the available checkpoints.
 
 Open the signed and notarized `UnlimitedSVG.dmg` from a published GitHub Release when available and drag `UnlimitedSVG.app` into Applications. This source checkout also supports producing a local developer build.
 
@@ -31,18 +31,18 @@ The app stores data in `~/Library/Application Support/UnlimitedSVG/`. Settings c
 
 ## Build and test
 
-Developers need Xcode 27 and [uv](https://docs.astral.sh/uv/). The app embeds Python and the locked inference wheels into its own bundle during packaging. First-time builds fetch developer dependencies from the Python Build Standalone distribution and PyPI.
+Build with Xcode 27 and its Metal Toolchain. Xcode resolves the pinned Swift packages and compiles the MLX Metal shaders.
 
 ```sh
-swift test
+scripts/test.sh
 scripts/build-app.sh
 scripts/package-dmg.sh
 ```
 
-The resulting local test artifacts are `dist/UnlimitedSVG.app` and `dist/UnlimitedSVG.dmg`. The Xcode project can also build the SwiftUI shell for editing and debugging. See [development and releases](docs/build-release.md) for local wheel reuse, GPU integration tests, signing, notarization, and the draft-release workflow.
+The resulting local test artifacts are `dist/UnlimitedSVG.app` and `dist/UnlimitedSVG.dmg`. The Xcode project can also build the SwiftUI shell for editing and debugging. See [development and releases](docs/build-release.md) for Metal setup, GPU integration tests, signing, notarization, and the draft-release workflow.
 
 ## Architecture and credits
 
-Swift handles the macOS interface, image import and preview, checkpoint management, TLS downloads, generation orchestration, and SVG processing. A bundled, on-demand Python MLX worker runs the reference Unlimited-SVG implementation and streams events over private stdio. WebKit renders sanitized SVG in image mode. See [the inference decision](docs/inference.md) for the Swift port assessment.
+SwiftUI handles the workspace and calls a Swift package for model management and local inference. ImageIO decodes the input, MLX Swift runs Q8 or BF16 inference on Metal, and WebKit renders sanitized SVG in image mode. See the [native inference architecture](docs/inference.md).
 
-The original model is by [Baidu](https://github.com/baidu/Unlimited-SVG). The MLX runtime and checkpoints are by [Anionex](https://github.com/Anionex/unlimited-svg-mlx). The app is released under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for source and license details.
+The original model is by [Baidu](https://github.com/baidu/Unlimited-SVG). The checkpoint conversions are by [Anionex](https://github.com/Anionex/unlimited-svg-mlx). The app is released under the [MIT License](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for source and license details.

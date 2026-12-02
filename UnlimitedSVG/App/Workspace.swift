@@ -1,3 +1,4 @@
+import UnlimitedSVGCore
 import AppKit
 import ImageIO
 import Metal
@@ -30,21 +31,8 @@ struct InputImage: Sendable {
         let swapsAxes = (5...8).contains(orientation)
         let pixelWidth = swapsAxes ? height : width
         let pixelHeight = swapsAxes ? width : height
-        let supportedByPillow: Set<String> = ["public.png", "public.jpeg", "com.compuserve.gif",
-                                              "public.tiff", "com.microsoft.bmp", "org.webmproject.webp",
-                                              "public.avif", "public.jpeg-2000"]
-        if let type = CGImageSourceGetType(source), supportedByPillow.contains(type as String) {
-            return .init(name: name, fileName: fileName, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
-                         data: data, preview: image)
-        }
-        let png = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(png, UTType.png.identifier as CFString, 1, nil) else {
-            throw WorkspaceError.image
-        }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { throw WorkspaceError.image }
         return .init(name: name, fileName: fileName, pixelWidth: pixelWidth, pixelHeight: pixelHeight,
-                     data: png as Data, preview: image)
+                     data: data, preview: image)
     }
 }
 
@@ -106,7 +94,7 @@ final class Workspace {
         let resources = Bundle.main.resourceURL ?? Bundle.main.bundleURL
         let catalog = try? Data(contentsOf: resources.appending(path: "Models.json"))
         entries = catalog.flatMap { try? ModelEntry.catalog($0) } ?? []
-        engine = InferenceEngine(runtime: resources.appending(path: "Runtime"), script: resources.appending(path: "worker.py"))
+        engine = InferenceEngine()
         #if arch(arm64)
         supported = MTLCreateSystemDefaultDevice() != nil
         #else
@@ -133,15 +121,17 @@ final class Workspace {
 
     func display(_ error: any Error) -> String {
         switch error {
-        case WorkspaceError.image: text("This image could not be read. Choose an image up to 32 MB and 64 megapixels.")
-        case WorkspaceError.unsupported: text("Unlimited SVG requires an Apple Silicon Mac with Metal.")
+        case WorkspaceError.image, InferenceError.invalidImage: text("This image could not be read. Choose an image up to 32 MB and 64 megapixels.")
+        case WorkspaceError.unsupported, InferenceError.unavailable: text("Unlimited SVG requires an Apple Silicon Mac with Metal.")
         case ModelError.catalog: text("The model catalog is missing or damaged.")
-        case ModelError.invalidFile, ModelError.invalidCheckpoint: text("The model files do not match the verified checkpoint.")
+        case ModelError.invalidFile, ModelError.invalidCheckpoint, InferenceError.invalidCheckpoint:
+            text("The model files do not match the verified checkpoint.")
         case ModelError.unavailable: text("This model is unavailable from the selected source.")
         case ModelError.failed: text("The model could not be downloaded from either configured source. Check your connection and retry.")
         case ModelError.invalidResponse: text("The download server returned an unexpected response. Try again or select another source.")
-        case InferenceError.unavailable: text("The bundled inference runtime is missing. Reinstall Unlimited SVG.")
-        case InferenceError.backend, InferenceError.disconnected: text("The model worker stopped unexpectedly. Try generating again.")
+        case InferenceError.insufficientMemory: text("This model exceeds the available Metal memory budget. Try the Q8 model on this Mac.")
+        case InferenceError.busy: text("A conversion is still finishing. Try again in a moment.")
+        case InferenceError.backend: text("Inference failed. Try generating again.")
         case is URLError: text("The download could not connect. Check your connection and retry.")
         default: text("The operation failed. Check that the disk is available and has enough free space.")
         }
@@ -202,16 +192,10 @@ final class Workspace {
         generationID = id
         conversion = Task { [self] in
             defer { finishConversion() }
-            let temporary = store.data.appending(path: "Cache").appending(path: "input-\(id.uuidString)")
-            defer { try? FileManager.default.removeItem(at: temporary) }
             do {
                 try await store.validate(entry, at: folder)
-                try await Task.detached {
-                    try FileManager.default.createDirectory(at: temporary.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try image.data.write(to: temporary, options: .atomic)
-                }.value
                 guard !stopRequested else { activity = .stopped; return }
-                let result = try await engine.generate(model: folder, precision: entry.id, image: temporary) { [weak self] update in
+                let result = try await engine.generate(model: folder, precision: entry.id, image: image.data) { [weak self] update in
                     Task { @MainActor in self?.apply(update, id: id) }
                 }
                 raw = result.document.source
@@ -235,7 +219,7 @@ final class Workspace {
         guard busy, !stopRequested else { return }
         stopRequested = true
         activity = .stopping
-        Task { await engine.cancel() }
+        conversion?.cancel()
     }
 
     private func apply(_ update: InferenceUpdate, id: UUID) {
@@ -256,7 +240,7 @@ final class Workspace {
         conversion = nil
         idleTask = Task {
             do { try await Task.sleep(for: .seconds(300)) } catch { return }
-            await engine.unload()
+            await engine.unload(onlyIfIdle: true)
         }
     }
 

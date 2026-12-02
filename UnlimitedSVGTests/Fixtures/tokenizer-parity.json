@@ -1,0 +1,100 @@
+[
+  {
+    "text": "<image> SVG:",
+    "bos": true,
+    "ids": [
+      0,
+      128815,
+      125430,
+      28
+    ],
+    "decoded": " SVG:",
+    "includingSpecial": "<｜begin▁of▁sentence｜><image> SVG:"
+  },
+  {
+    "text": " SVG:",
+    "bos": false,
+    "ids": [
+      125430,
+      28
+    ],
+    "decoded": " SVG:",
+    "includingSpecial": " SVG:"
+  },
+  {
+    "text": "<svg viewBox=\"0 0 2048 2048\">\n  <path d=\"M0,0 L12345,67Z\"/>\n</svg>",
+    "bos": false,
+    "ids": [
+      127993,
+      126923,
+      18,
+      223,
+      18,
+      223,
+      78265,
+      223,
+      78265,
+      3816,
+      262,
+      127951,
+      126854,
+      47,
+      18,
+      14,
+      18,
+      462,
+      91439,
+      23,
+      14,
+      3186,
+      60,
+      39278,
+      127986
+    ],
+    "decoded": "<svg viewBox=\"0 0 2048 2048\">\n  <path d=\"M0,0 L12345,67Z\"/>\n</svg>",
+    "includingSpecial": "<svg viewBox=\"0 0 2048 2048\">\n  <path d=\"M0,0 L12345,67Z\"/>\n</svg>"
+  },
+  {
+    "text": "原生 SVG：日本語、café 🚀\n\t  +7890 <image>",
+    "bos": true,
+    "ids": [
+      0,
+      71172,
+      125430,
+      768,
+      88768,
+      410,
+      69,
+      2797,
+      619,
+      7351,
+      251,
+      225,
+      201,
+      35749,
+      940,
+      25744,
+      18,
+      223,
+      128815
+    ],
+    "decoded": "原生 SVG：日本語、café 🚀\n\t  +7890 ",
+    "includingSpecial": "<｜begin▁of▁sentence｜>原生 SVG：日本語、café 🚀\n\t  +7890 <image>"
+  },
+  {
+    "text": "é A12 ©—💡",
+    "bos": false,
+    "ids": [
+      71,
+      17793,
+      334,
+      736,
+      13420,
+      965,
+      23903,
+      97
+    ],
+    "decoded": "é A12 ©—💡",
+    "includingSpecial": "é A12 ©—💡"
+  }
+]

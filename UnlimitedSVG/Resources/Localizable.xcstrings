@@ -1,6 +1,16 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Inference failed. Try generating again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "推理失败。请重新生成。"
+          }
+        }
+      }
+    },
     "Model": {
       "localizations": {
         "zh-Hans": {
@@ -1051,22 +1061,22 @@
         }
       }
     },
-    "The bundled inference runtime is missing. Reinstall Unlimited SVG.": {
+    "A conversion is still finishing. Try again in a moment.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "应用内置的推理运行环境缺失。请重新安装 Unlimited SVG。"
+            "value": "上一项转换正在结束，请稍后重试。"
           }
         }
       }
     },
-    "The model worker stopped unexpectedly. Try generating again.": {
+    "This model exceeds the available Metal memory budget. Try the Q8 model on this Mac.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "模型推理进程意外停止。请重新生成。"
+            "value": "此模型超出 Metal 内存预算，请在这台 Mac 上试用 Q8 模型。"
           }
         }
       }

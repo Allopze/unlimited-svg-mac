@@ -1,3 +1,4 @@
+import UnlimitedSVGCore
 import AppKit
 
 extension Workspace {
@@ -8,7 +9,6 @@ extension Workspace {
 
     private func refresh(lookForLegacy: Bool = false) {
         refreshTask = Task {
-            if lookForLegacy { await store.cleanTemporaryImages() }
             await scan(lookForLegacy: lookForLegacy)
             refreshTask = nil
         }

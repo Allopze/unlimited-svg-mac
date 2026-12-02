@@ -21,16 +21,18 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ inputs.tag }}
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: '0.13.12'
-          enable-cache: false
+      - name: Prepare Metal toolchain
+        run: |
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+          scripts/check-toolchain.sh
       - name: Check release version and test
         run: |
           [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          version="$(xcodebuild -project UnlimitedSVG.xcodeproj -scheme UnlimitedSVG -showBuildSettings -json | jq -er '.[0].buildSettings.MARKETING_VERSION')"
+          version="$(xcodebuild -project UnlimitedSVG.xcodeproj -scheme UnlimitedSVG \
+            -clonedSourcePackagesDirPath .build/SourcePackages -onlyUsePackageVersionsFromResolvedFile \
+            -showBuildSettings -json | jq -er '.[] | select(.target == "UnlimitedSVG") | .buildSettings.MARKETING_VERSION')"
           [[ "$RELEASE_TAG" == "v$version" ]]
-          swift test
+          scripts/test.sh
       - name: Sign and notarize
         env:
           SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
