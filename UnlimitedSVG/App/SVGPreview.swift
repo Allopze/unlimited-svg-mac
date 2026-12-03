@@ -4,6 +4,7 @@ import WebKit
 struct SVGPreview: NSViewRepresentable {
     let svg: String
     let checkerboard: Bool
+    var crop: CGRect? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -60,8 +61,8 @@ struct SVGPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(view, svg: svg, checkerboard: checkerboard, colorScheme: colorScheme,
-                                   increasedContrast: contrast == .increased)
+        context.coordinator.update(view, svg: svg, crop: crop, checkerboard: checkerboard,
+                                   colorScheme: colorScheme, increasedContrast: contrast == .increased)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -101,7 +102,15 @@ struct SVGPreview: NSViewRepresentable {
 
         private struct Request: Equatable {
             let svg: String
+            let crop: CGRect?
             let appearance: Appearance
+
+            var imageStyle: String {
+                guard let crop else { return "" }
+                // Map the input bounds inside the model canvas onto the preview viewport.
+                let width = 100 / crop.width, height = 100 / crop.height
+                return "width: \(width)%; height: \(height)%; left: \(-crop.minX * width)%; top: \(-crop.minY * height)%; object-fit: fill;"
+            }
         }
 
         private static let contentWorld = WKContentWorld.world(name: "SVGPreview")
@@ -113,13 +122,15 @@ struct SVGPreview: NSViewRepresentable {
                 style.setProperty('--tile', appearance.tile);
                 document.body.classList.toggle('checkerboard', appearance.checkerboard);
             }
+            const artwork = document.getElementById('artwork');
             if (imageData !== null) {
                 const image = new Image();
                 image.alt = '';
                 image.src = 'data:image/svg+xml;base64,' + imageData;
                 await image.decode();
-                document.getElementById('artwork').replaceChildren(image);
+                artwork.replaceChildren(image);
             }
+            if (artwork.firstElementChild) artwork.firstElementChild.style.cssText = imageStyle;
             """
 
         private var latest: Request?
@@ -129,8 +140,9 @@ struct SVGPreview: NSViewRepresentable {
         private var isRendering = false
         private var recovered = false
 
-        func update(_ view: WKWebView, svg: String, checkerboard: Bool, colorScheme: ColorScheme, increasedContrast: Bool) {
-            let request = Request(svg: svg, appearance: Appearance(
+        func update(_ view: WKWebView, svg: String, crop: CGRect?, checkerboard: Bool,
+                    colorScheme: ColorScheme, increasedContrast: Bool) {
+            let request = Request(svg: svg, crop: crop, appearance: Appearance(
                 checkerboard: checkerboard, colorScheme: colorScheme, increasedContrast: increasedContrast
             ))
             guard request != latest else { return }
@@ -172,14 +184,14 @@ struct SVGPreview: NSViewRepresentable {
                     background-image: conic-gradient(var(--tile) 25%, transparent 0 50%, var(--tile) 0 75%, transparent 0);
                     background-size: 16px 16px;
                   }
-                  img { display: block; width: 100%; height: 100%; object-fit: contain; }
+                  img { position: absolute; inset: 0 auto auto 0; width: 100%; height: 100%; object-fit: contain; }
                 </style></head><body class="\(appearance.checkerboard ? "checkerboard" : "")"><div id="artwork"></div></body></html>
                 """, baseURL: nil)
         }
 
         private func renderNext(in view: WKWebView) {
             guard let navigation, isReady, !isRendering, let latest, latest != submitted else { return }
-            var arguments: [String: Any] = ["imageData": NSNull(), "appearance": NSNull()]
+            var arguments: [String: Any] = ["imageData": NSNull(), "appearance": NSNull(), "imageStyle": latest.imageStyle]
             if latest.svg != submitted?.svg {
                 arguments["imageData"] = Data(latest.svg.utf8).base64EncodedString()
             }

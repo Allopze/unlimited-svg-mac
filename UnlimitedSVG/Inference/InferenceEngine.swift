@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 import Metal
@@ -53,6 +54,14 @@ public actor InferenceEngine {
     private var unloading: Task<Void, Never>?
 
     public init() { executor = ModelExecutor() }
+
+    /// The input image's rectangle in the square model canvas, in top-left coordinates from 0 to 1.
+    public static func normalizedInputBounds(pixelWidth: Int, pixelHeight: Int) -> CGRect? {
+        guard pixelWidth > 0, pixelHeight > 0 else { return nil }
+        let bounds = Canvas.contentRect(width: pixelWidth, height: pixelHeight)
+        let scale = 1 / CGFloat(Canvas.edge)
+        return bounds.applying(CGAffineTransform(scaleX: scale, y: scale))
+    }
 
     public func generate(
         model folder: URL, precision: String, image: Data, mode: GenerationMode = .fast,

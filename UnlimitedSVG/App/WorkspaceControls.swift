@@ -1,22 +1,20 @@
 import SwiftUI
 import UnlimitedSVGCore
 
-struct GenerationToolbar: View {
+struct GenerationIsland: View {
     @Bindable var workspace: Workspace
-    let hasImage: Bool
     let compact: Bool
 
     var body: some View {
+        let hasImage = workspace.image != nil
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 10) {
                 HStack(spacing: 3) {
-                    if hasImage {
-                        Button("Open Image…", systemImage: "photo.badge.plus", action: workspace.openImage)
-                            .labelStyle(CompactLabelStyle(compact: compact))
-                            .buttonStyle(IslandButtonStyle())
-                            .help("Open Image…")
-                            .disabled(workspace.busy || workspace.readingImage)
-                    }
+                    Button("Open Image…", systemImage: "photo.badge.plus", action: workspace.openImage)
+                        .labelStyle(CompactLabelStyle(compact: compact))
+                        .buttonStyle(IslandButtonStyle())
+                        .help("Open Image…")
+                        .disabled(workspace.busy || workspace.readingImage)
                     modelMenu
                     if hasImage { modeMenu }
                 }
@@ -128,24 +126,12 @@ private struct GenerationControl: View {
 }
 
 struct CanvasControls: View {
-    @Bindable var workspace: Workspace
+    let workspace: Workspace
     let compact: Bool
+    private let percent: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
 
     var body: some View {
         HStack(spacing: 3) {
-            if workspace.canPreview || workspace.showsSource {
-                ForEach(CanvasMode.allCases) { mode in
-                    if mode != .slider || workspace.canPreview {
-                        Button(mode.title, systemImage: mode.symbol) { workspace.selectComparison(mode) }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(IslandButtonStyle(selected: workspace.effectiveComparison == mode))
-                            .accessibilityAddTraits(workspace.effectiveComparison == mode ? .isSelected : [])
-                            .help(Text(mode.title))
-                    }
-                }
-                islandSeparator
-            }
-
             Button("Zoom Out", systemImage: "minus") { workspace.setCanvasZoom(workspace.zoom / 1.25) }
                 .labelStyle(.iconOnly)
                 .buttonStyle(IslandButtonStyle())
@@ -164,12 +150,24 @@ struct CanvasControls: View {
                 .disabled(!workspace.showsArtwork)
             }
 
-            Text(workspace.zoom, format: .percent.precision(.fractionLength(0)))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 35)
-                .accessibilityLabel(Text("Zoom"))
-                .accessibilityValue(Text(workspace.zoom, format: .percent.precision(.fractionLength(0))))
+            Menu {
+                ForEach([0.25, 0.5, 1, 2, 4], id: \.self) { zoom in
+                    Button { workspace.setCanvasZoom(zoom) } label: { Text(zoom, format: percent) }
+                }
+            } label: {
+                IslandButtonLabel {
+                    Text(workspace.zoom, format: percent)
+                        .font(.caption.monospacedDigit())
+                        .frame(minWidth: 35)
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Zoom")
+            .accessibilityLabel(Text("Zoom"))
+            .accessibilityValue(Text(workspace.zoom, format: percent))
+            .disabled(!workspace.showsArtwork)
 
             Button("Zoom In", systemImage: "plus") { workspace.setCanvasZoom(workspace.zoom * 1.25) }
                 .labelStyle(.iconOnly)
@@ -203,6 +201,34 @@ struct ResultActions: View {
     @State private var copied = false
 
     var body: some View {
+        HStack(spacing: 8) {
+            if workspace.canPreview || workspace.showsSource {
+                HStack(spacing: 3) {
+                    ForEach(CanvasMode.allCases) { mode in
+                        if mode != .slider || workspace.canPreview {
+                            let selected = workspace.effectiveComparison == mode
+                            Button(mode.title, systemImage: mode.symbol) { workspace.selectComparison(mode) }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(IslandButtonStyle(selected: selected))
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .help(Text(mode.title))
+                        }
+                    }
+                }
+                .modifier(GlassIsland(height: 34))
+            }
+            outputActions
+        }
+        .fixedSize()
+        .task(id: workspace.copyConfirmation) {
+            copied = workspace.copyConfirmation != nil
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
+            copied = false
+        }
+    }
+
+    private var outputActions: some View {
         HStack(spacing: 3) {
             if workspace.canPreview {
                 Button("Preview", systemImage: "eye") { workspace.showSource = false }
@@ -217,10 +243,9 @@ struct ResultActions: View {
                     workspace.showSource = workspace.canPreview || !workspace.showsSource
                 }
                 .labelStyle(CompactLabelStyle(compact: compact))
-                .buttonStyle(IslandButtonStyle(selected: workspace.showSource))
-                .accessibilityAddTraits(workspace.showSource ? .isSelected : [])
+                .buttonStyle(IslandButtonStyle(selected: workspace.showsSource))
+                .accessibilityAddTraits(workspace.showsSource ? .isSelected : [])
                 .help("SVG Source")
-
             }
 
             if workspace.canCopy {
@@ -239,35 +264,91 @@ struct ResultActions: View {
                     .help("Export SVG…")
             }
         }
-        .modifier(GlassIsland(height: 32))
-        .fixedSize()
-        .task(id: workspace.copyConfirmation) {
-            copied = workspace.copyConfirmation != nil
-            guard copied else { return }
-            do { try await Task.sleep(for: .seconds(1.4)) } catch { return }
-            copied = false
+        .modifier(GlassIsland(height: 34))
+    }
+}
+
+struct ImageInfo: View {
+    let image: InputImage
+    let width: CGFloat
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "photo")
+                .accessibilityHidden(true)
+            Text(verbatim: image.fileName)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Text("\(image.pixelWidth, format: .number.grouping(.never)) × \(image.pixelHeight, format: .number.grouping(.never)) px")
+                .monospacedDigit()
+                .fixedSize()
         }
+        .frame(maxWidth: width, alignment: .leading)
+        .fixedSize(horizontal: true, vertical: false)
+        .modifier(CanvasInfoStyle())
+    }
+}
+
+struct ResultInfo: View {
+    let workspace: Workspace
+
+    var body: some View {
+        let title: LocalizedStringKey = if workspace.showsSource { "SVG Source" }
+            else if workspace.previousPreview != nil { "Previous SVG" }
+            else { "SVG" }
+        Text(title)
+            .modifier(CanvasInfoStyle())
+    }
+}
+
+private struct CanvasInfoStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .modifier(GlassIsland(height: 24))
+            .allowsHitTesting(false)
+            .accessibilityElement(children: .combine)
     }
 }
 
 struct GenerationStatus: View {
     let workspace: Workspace
+    @State private var expiredSummary: Workspace.Activity?
 
     var body: some View {
-        if let issue = workspace.issue {
-            errorIsland(issue)
-        } else if workspace.readingImage, workspace.image != nil {
-            Label("Opening Image…", systemImage: "photo")
-                .font(.caption)
-                .padding(.horizontal, 8)
-                .modifier(GlassIsland(height: 28))
-        } else if workspace.activity == .ready, !workspace.managing, workspace.supported, !workspace.entries.isEmpty,
-                  workspace.entry.flatMap({ workspace.readyModels[$0.id] }) == nil {
-            Button("Choose a model to get started", systemImage: "square.stack.3d.up") { workspace.showingModels = true }
-                .buttonStyle(IslandButtonStyle())
-                .modifier(GlassIsland(height: 30))
-        } else if workspace.activity != .ready || workspace.managing {
-            activityIsland
+        Group {
+            if let issue = workspace.issue {
+                errorIsland(issue)
+            } else if workspace.readingImage, workspace.image != nil {
+                Label("Opening Image…", systemImage: "photo")
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .modifier(GlassIsland(height: 28))
+                    .allowsHitTesting(false)
+            } else if workspace.activity == .ready, !workspace.managing, workspace.supported, !workspace.entries.isEmpty,
+                      workspace.entry.flatMap({ workspace.readyModels[$0.id] }) == nil {
+                Button("Choose a model to get started", systemImage: "square.stack.3d.up") { workspace.showingModels = true }
+                    .buttonStyle(IslandButtonStyle())
+                    .modifier(GlassIsland(height: 30))
+            } else if workspace.busy || workspace.managing || workspace.activity == .checking ||
+                        (workspace.hasAttemptedConversion && workspace.activity != .failed && workspace.activity != expiredSummary) {
+                activityIsland
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: workspace.activity) {
+            expiredSummary = nil
+            let activity = workspace.activity
+            let duration: Duration
+            switch activity {
+            case .complete, .stopped: duration = .seconds(4)
+            case .incomplete, .repeated: duration = .seconds(8)
+            default: return
+            }
+            do { try await Task.sleep(for: duration) } catch { return }
+            expiredSummary = activity
         }
     }
 
@@ -354,6 +435,7 @@ struct GlassIsland: ViewModifier {
 
     func body(content: Content) -> some View {
         let island = content.padding(.horizontal, 4).frame(minHeight: height)
+            .contentShape(.interaction, Capsule())
         if reduceTransparency {
             island
                 .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
@@ -449,7 +531,9 @@ extension Workspace {
         }
     }
 
-    var showsArtwork: Bool { effectiveComparison != .preview || !showsSource }
+    var showsArtwork: Bool {
+        !hasResultRegion || effectiveComparison != .preview || (!showsSource && canPreview)
+    }
 
     var hasAttemptedConversion: Bool {
         switch activity {

@@ -154,6 +154,25 @@ private final class SimulatedNetwork: URLProtocol, @unchecked Sendable {
     }
 }
 
+@Test func formatsSanitizedSVGWithoutTouchingText() throws {
+    let raw = #"""
+    <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><g id="a"><path d="M1 2"/><text x="1" y="2">A &amp; B<tspan> C</tspan></text></g><rect width="2" height="2"/></svg>
+    """#
+    let document = SVGDocument(raw: raw)
+    #expect(document.complete)
+    let svg = try #require(document.preview)
+    #expect(svg == """
+    <svg height="10" viewBox="0 0 10.0 10.0" width="10" xmlns="http://www.w3.org/2000/svg">
+      <g id="a">
+        <path d="M1 2"/>
+        <text x="1" y="2">A &amp; B<tspan> C</tspan></text>
+      </g>
+      <rect height="2" width="2"/>
+    </svg>
+    """)
+    #expect(SVGDocument(raw: svg).complete)
+}
+
 @Test func preservesSafePartialAndRejectsXMLDeclarations() throws {
     let document = SVGDocument(raw: #"<svg><g><path d="M1 2"/><path d="#)
     #expect(!document.complete)
@@ -253,6 +272,14 @@ private final class SimulatedNetwork: URLProtocol, @unchecked Sendable {
     #expect(strategy.choose(logits, recent: [], excluding: [], seed: &seed) == 1)
     #expect(strategy.choose(logits, recent: [1], excluding: [], seed: &seed) == 0)
     #expect(strategy.choose(logits, recent: [1], excluding: [0], seed: &seed) == 2)
+}
+
+@Test func normalizesModelPaddingForImageComparison() throws {
+    let landscape = try #require(InferenceEngine.normalizedInputBounds(pixelWidth: 78, pixelHeight: 58))
+    let portrait = try #require(InferenceEngine.normalizedInputBounds(pixelWidth: 58, pixelHeight: 78))
+    #expect(landscape == CGRect(x: 0, y: 262.0 / 2048, width: 1, height: 1523.0 / 2048))
+    #expect(portrait == CGRect(x: 262.0 / 2048, y: 0, width: 1523.0 / 2048, height: 1))
+    #expect(InferenceEngine.normalizedInputBounds(pixelWidth: 78, pixelHeight: 78) == CGRect(x: 0, y: 0, width: 1, height: 1))
 }
 
 @Test func composesDisjointEditableSVGWithGradientIDsAndTransform() throws {

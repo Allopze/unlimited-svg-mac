@@ -3,10 +3,11 @@ import SwiftUI
 @main
 struct UnlimitedSVGApp: App {
     @State private var workspace = Workspace()
+    @State private var showsControls = true
 
     var body: some Scene {
         Window("Unlimited SVG", id: "workspace") {
-            WorkspaceView(workspace: workspace)
+            WorkspaceView(workspace: workspace, showsControls: showsControls)
                 .environment(\.locale, workspace.locale)
                 .frame(minWidth: 760, minHeight: 460)
                 .task { workspace.start() }
@@ -42,6 +43,9 @@ struct UnlimitedSVGApp: App {
                     .disabled(!workspace.busy || workspace.activity == .stopping)
             }
             CommandMenu(workspace.text("Canvas")) {
+                Toggle(workspace.text("Show Floating Controls"), isOn: $showsControls)
+                    .keyboardShortcut("t", modifiers: [.command, .option])
+                Divider()
                 Picker("Comparison Mode", selection: Binding(
                     get: { workspace.effectiveComparison },
                     set: workspace.selectComparison

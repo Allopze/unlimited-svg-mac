@@ -10,6 +10,15 @@ enum Canvas {
         try prepare(data).pixels
     }
 
+    static func contentRect(width: Int, height: Int) -> CGRect {
+        let scale = Double(edge) / Double(max(width, height))
+        let w = max(1, Int((Double(width) * scale).rounded(.toNearestOrEven)))
+        let h = max(1, Int((Double(height) * scale).rounded(.toNearestOrEven)))
+        let x = Int((Double(edge - w) / 2).rounded(.toNearestOrEven))
+        let y = Int((Double(edge - h) / 2).rounded(.toNearestOrEven))
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
     struct Prepared {
         let pixels: [UInt8]
         let content: CGRect
@@ -75,14 +84,11 @@ enum Canvas {
                 }
             }
         }
-        let scale = Double(edge) / Double(max(w, h))
-        let dw = max(1, Int((Double(w) * scale).rounded(.toNearestOrEven)))
-        let dh = max(1, Int((Double(h) * scale).rounded(.toNearestOrEven)))
+        let frame = contentRect(width: w, height: h)
+        let dw = Int(frame.width), dh = Int(frame.height)
         let fitted = try resize(rgb, width: w, height: h, toWidth: dw, toHeight: dh)
-        let x = Int((Double(edge - dw) / 2).rounded(.toNearestOrEven))
-        let y = Int((Double(edge - dh) / 2).rounded(.toNearestOrEven))
-        let frame = CGRect(x: x, y: y, width: dw, height: dh)
         if dw == edge && dh == edge { return Prepared(pixels: fitted, content: frame) }
+        let x = Int(frame.minX), y = Int(frame.minY)
         var canvas = [UInt8](repeating: 127, count: edge * edge * 3)
         for row in 0..<dh {
             let start = ((row + y) * edge + x) * 3

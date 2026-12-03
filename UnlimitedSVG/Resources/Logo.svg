@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1024"
+     height="1024"
+     viewBox="0 0 200 200">
+
+  <defs>
+    <pattern id="pixel-grid"
+             width="10"
+             height="10"
+             patternUnits="userSpaceOnUse">
+      <rect width="9" height="9" fill="#303231"/>
+    </pattern>
+  </defs>
+
+  <!-- 暖白背景 -->
+  <rect id="background"
+        width="200"
+        height="200"
+        rx="32"
+        fill="#f4f3f0"/>
+
+  <!-- 左侧：位图像素 -->
+  <g id="raster" fill="url(#pixel-grid)" opacity=".94">
+    <rect x="40" y="70" width="9" height="59"/>
+    <rect x="50" y="50" width="19" height="99"/>
+    <rect x="70" y="40" width="29" height="119"/>
+  </g>
+
+  <!-- 右侧：贝塞尔曲线 -->
+  <g id="vector">
+    <path d="M100 35
+             C136 35 165 64 165 100
+             C165 136 136 165 100 165"
+          fill="none"
+          stroke="#303231"
+          stroke-width="4"/>
+  </g>
+
+  <!-- 贝塞尔控制柄 -->
+  <g id="control-handles">
+    <path d="M165 64V136"
+          stroke="#adadab"
+          stroke-width="1.5"/>
+
+    <circle cx="165" cy="64" r="3" fill="#777976"/>
+    <circle cx="165" cy="136" r="3" fill="#777976"/>
+  </g>
+
+  <!-- 矢量锚点 -->
+  <g id="anchor-points"
+     fill="#f4f3f0"
+     stroke="#303231"
+     stroke-width="2.5">
+
+    <rect x="95.5" y="30.5"
+          width="9" height="9" rx="1"/>
+
+    <rect x="160.5" y="95.5"
+          width="9" height="9" rx="1"/>
+
+    <rect x="95.5" y="160.5"
+          width="9" height="9" rx="1"/>
+  </g>
+
+</svg>

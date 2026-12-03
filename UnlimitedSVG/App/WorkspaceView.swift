@@ -2,26 +2,22 @@ import SwiftUI
 
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
+    let showsControls: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dropping = false
-    @State private var compact = false
 
     var body: some View {
-        let hasImage = workspace.image != nil
         let acceptsDrop = !workspace.busy && !workspace.readingImage
         let highlighted = dropping && acceptsDrop
+        let hasArtwork = workspace.image != nil && workspace.showsArtwork
 
-        VStack(spacing: 0) {
-            GenerationToolbar(workspace: workspace, hasImage: hasImage, compact: compact)
-                // Leave the system window buttons and a drag area clear at every width.
-                .padding(.horizontal, 84)
-                .frame(height: 52)
-                .padding(.top, 8)
-                .zIndex(1)
-
+        GeometryReader { window in
+            let compact = window.size.width < 840
             ZStack {
+                Color(nsColor: .windowBackgroundColor)
+                    .allowsHitTesting(false)
                 if let image = workspace.image {
-                    ImageComparisonView(workspace: workspace, image: image, compact: compact)
+                    ImageComparisonView(workspace: workspace, image: image)
                         .transition(.opacity)
                 } else {
                     EmptyCanvasView(open: workspace.openImage, opening: workspace.readingImage, dropping: highlighted)
@@ -29,24 +25,68 @@ struct WorkspaceView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, compact ? 22 : 34)
-
-            GenerationStatus(workspace: workspace)
-                .padding(.horizontal, 22)
-                .frame(minHeight: hasImage ? 34 : 0)
-                .padding(.bottom, hasImage ? 5 : 0)
-
-            if hasImage {
-                CanvasControls(workspace: workspace, compact: compact)
-                    .transition(.opacity)
+            .clipped()
+            .contentShape(Rectangle())
+            // Overlay proposals come from the canvas. Their contents never size the canvas.
+            .overlay(alignment: .topLeading) {
+                // Keep a native title-bar drag target beside the traffic lights at every zoom.
+                Color.clear
+                    .frame(width: 76, height: 28)
+                    .contentShape(Rectangle())
+                    .gesture(WindowDragGesture())
+                    .accessibilityHidden(true)
+                    .padding(.leading, 86)
+            }
+            .overlay(alignment: .top) {
+                if showsControls {
+                    GenerationIsland(workspace: workspace, compact: compact)
+                        .padding(.top, 10)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if showsControls, workspace.canCopy || workspace.showsSource || workspace.canPreview {
+                    ResultActions(workspace: workspace, compact: compact)
+                        .padding(.top, 62)
+                        .padding(.trailing, 14)
+                }
+            }
+            .overlay(alignment: .bottom) {
+                GenerationStatus(workspace: workspace)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, hasArtwork ? 56 : 14)
+            }
+            .overlay(alignment: .bottom) {
+                if showsControls, hasArtwork {
+                    CanvasControls(workspace: workspace, compact: compact)
+                        .padding(.bottom, 12)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if showsControls, let image = workspace.image,
+                   !workspace.hasResultRegion || workspace.effectiveComparison != .preview {
+                    ImageInfo(image: image, width: compact ? 160 : 224)
+                        .padding(.leading, 14)
+                        .padding(.bottom, 12)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if showsControls, workspace.showsSource || workspace.canPreview {
+                    ResultInfo(workspace: workspace)
+                        .padding(.trailing, 14)
+                        .padding(.bottom, 12)
+                }
+            }
+            .overlay {
+                if highlighted {
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                        .padding(7)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
-        .padding(.bottom, 14)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            Color(nsColor: .windowBackgroundColor)
-                .ignoresSafeArea()
-        }
+        .ignoresSafeArea(.container)
         .background {
             if workspace.busy {
                 GenerationEscapeKey(stop: workspace.stop)
@@ -54,18 +94,7 @@ struct WorkspaceView: View {
                     .accessibilityHidden(true)
             }
         }
-        .contentShape(Rectangle())
-        .overlay {
-            if highlighted {
-                RoundedRectangle(cornerRadius: 18)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .padding(7)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 840 } action: { compact = $0 }
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: hasImage)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: workspace.image != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: highlighted)
         .sheet(isPresented: $workspace.showingModels) {
             ModelSheet(workspace: workspace)

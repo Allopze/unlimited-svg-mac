@@ -109,3 +109,50 @@ The Release regression suite passed 25 tests. It compared Q8 and BF16 intermedia
 | BF16 dense grid, Refine | Complete | 0.6148 | 6.60 s | 102.0 | 31.05 s | 7.33 GB | 7,700 | 141 |
 
 Refine also raised the BF16 motif score from 0.9842 to 0.9925 and the BF16 illustration score from 0.9885 to 0.9936. Refine remains experimental. The additional inference passes increase total time and can increase SVG size.
+
+## Natural-language prompt probe
+
+The macOS converter uses the official `<image> SVG:` prompt. The Q8 and BF16 checkpoints have byte-identical tokenizer files. Their tokenizer configuration enables BOS and has no `chat_template` field. Baidu's Hugging Face inference uses the `plain` conversation format, which adds no role markers or separators to its prompt. [Baidu inference entry point](https://github.com/baidu/Unlimited-SVG/blob/main/infer_hf.py) · [Prompt assembly](https://huggingface.co/baidu/Unlimited-SVG/blob/main/modeling_unlimitedsvg.py) · [Plain conversation format](https://huggingface.co/baidu/Unlimited-SVG/blob/main/conversation.py)
+
+The byte-level BPE encodes the default as `[0, 128815, 125430, 28]`. The native encoder replaces the image marker with 1,057 positions for the 1,024 image embeddings, 32 row delimiters and one view separator. The decoder therefore receives 1,060 positions for the baseline. The experiment supplied text embeddings before or after the same image positions and checked the tokenizer round-trip, the single image marker and the actual decoder prefix length on every run.
+
+### Method
+
+The Release test bundle ran on an Apple M1 Pro with 16 GiB of unified memory, macOS 27.2.1, Xcode 27.2 and MLX Swift 0.33.0. SHA-256 matched all seven Q8 and 14 BF16 weight shards against `Models.json`. Each precision used its own baseline on the same PNG bytes. The native pipeline used the same image preparation, screened decoding head and Adaptive recovery policy within each precision. The experiment capped generation at 4,096 output tokens per run. Timing includes normal image preparation and encoding and excludes checkpoint loading and subsequent render checks.
+
+Six controlled raster inputs isolate the changes requested by the prompts. They include a colored icon, a wordmark logo, a fish on a solid background, a house in a layered landscape, a poster with two text lines, and an illustration with a shaded sphere. The main Q8 grid crosses all six images with the official baseline and all seven instructions. Further prompts vary position, line breaks and wording. BF16 provides matched checks on the cases with the clearest expected changes.
+
+The probe saved decoded model text, emitted token IDs, the app's extracted SVG source and the generation metrics for each run. XML checks and librsvg rendering used that SVG source directly. Visual checks compared the output with the input and baseline. Pixel checks measured transparency in known background regions, hue in known red regions and the fraction of opaque pixels that were gray. Text and detail were checked in the render because SVG paths can draw letters and several shapes can occupy one path. Only a visible requested edit with the subject and intended content preserved counted as instruction following.
+
+### Results
+
+None of the seven requested edits passed on the fixtures where the instruction applied. The clearest matched examples are below. The BF16 check used the same corresponding input and prompt for each instruction. For the foreground instruction, it used the fish input.
+
+| Instruction | Representative observation |
+| --- | --- |
+| Remove the background | The yellow fish backdrop stayed opaque in both precisions. Zero percent of the original background color mask became transparent. |
+| Keep only the foreground object | The fish backdrop remained in both precisions. The Q8 house still had its mountains, sky, sun and grass. |
+| Change all red elements to blue | The heart, logo and teacup stayed red in Q8. The heart also stayed red in BF16. Zero pixels in the heart's red mask turned blue in either precision. |
+| Convert to monochrome | The six Q8 outputs retained their palettes. The house stayed colored in both precisions, with about 0.002% of its opaque pixels measuring gray in the prompted outputs. |
+| Simplify shapes and remove fine details | Both house results retained 18 drawing elements, including the window crossbars and grass tufts. |
+| Remove all text elements | Q8 retained the logo's outlined `NOVA` lettering. Both precisions kept the poster's two visible text lines. |
+| Use flat colors without gradients | Both precisions increased the shaded sphere example from three SVG gradients with the default prompt to four with the custom prompt. |
+
+All 48 runs in the main Q8 grid produced complete SVG. The aggregate Q8 raster similarity medians were 0.9862 for the six baselines and 0.9859 across the 42 custom-prompt runs. This score is one minus normalized mean absolute RGB error on a white background. The renders preserve the subjects and colors while missing the intended edits.
+
+| Main Q8 prompt | Complete / total | Median output tokens | Median elapsed |
+| --- | ---: | ---: | ---: |
+| Default | 6 / 6 | 485 | 8.26 s |
+| Remove the background | 6 / 6 | 532 | 8.55 s |
+| Keep only the foreground object | 6 / 6 | 523 | 8.94 s |
+| Change all red elements to blue | 6 / 6 | 493 | 8.35 s |
+| Convert to monochrome | 6 / 6 | 499.5 | 8.40 s |
+| Simplify shapes and remove fine details | 6 / 6 | 477 | 8.24 s |
+| Remove all text elements | 6 / 6 | 448.5 | 8.04 s |
+| Use flat colors without gradients | 6 / 6 | 502 | 8.38 s |
+
+The full experiment comprised 67 Q8 runs and 14 BF16 runs. Of those, 80 emitted standalone SVG that passed XML validation and rendered. All runs finished within 921 output tokens, with zero detected loops or recovery attempts. The single incomplete result was Q8 with the color instruction placed after `SVG:`. It produced drawing groups and a closing tag with no opening SVG root and ended after 265 tokens. Nine repeated Q8 configurations reproduced both the emitted IDs and raw text byte for byte. These repeats check reproducibility of the same decoding settings on this machine.
+
+Line breaks, placement before the image, short prompts such as `Transparent background.` or `Black and white.`, and opposite color targets also yielded no verified edit. The recommended conversion prefix is `<image> SVG:`. Future probes can use plain `<image> <instruction> SVG:` to keep the image marker and SVG cue explicit. The application decision is to omit the Prompt setting and shortcuts because none of the tested instruction types showed practical value in the model output.
+
+The local evidence archive at `dist/prompt-validation-2026-12-03.zip` includes input images, per-run raw text, token IDs, SVG, renders, timings, the run matrix and a reproducible test patch. The corpus consists of six controlled illustrations. The results apply to the tested checkpoints, prompt formats and Adaptive decode settings.

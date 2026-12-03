@@ -42,6 +42,7 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
         """.split(separator: " ").flatMap { $0.split(whereSeparator: \.isWhitespace) }.map(String.init))
     private static let geometry: Set<String> = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]
     private static let gradients: Set<String> = ["linearGradient", "radialGradient"]
+    private static let textual: Set<String> = ["text", "tspan", "title", "desc"]
     private static let attributes = Set("""
         id width height x y x1 y1 x2 y2 cx cy r rx ry fx fy fr d points transform viewBox preserveAspectRatio
         fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin
@@ -135,11 +136,14 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
     func render() -> String? {
         guard let root else { return nil }
         var output = ""
-        render(root, insideDefinition: false, drawable: true, into: &output)
+        render(root, depth: 0, pretty: true, insideDefinition: false, drawable: true, into: &output)
         return output
     }
 
-    private func render(_ node: Node, insideDefinition: Bool, drawable: Bool, into output: inout String) {
+    private func render(
+        _ node: Node, depth: Int, pretty: Bool, insideDefinition: Bool, drawable: Bool,
+        into output: inout String
+    ) {
         // Local use references may only instantiate a single leaf, never a subtree or another use.
         if node.tag == "use" {
             guard !insideDefinition, let target = node.attributes["href"].flatMap({ ids[String($0.dropFirst())] }),
@@ -150,6 +154,12 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
             drawingCount += 1
         }
         let definition = insideDefinition || ["mask", "clipPath", "pattern", "linearGradient", "radialGradient"].contains(node.tag)
+        let inline = Self.textual.contains(node.tag)
+        let childrenPretty = pretty && !inline
+        if pretty {
+            if !output.isEmpty { output += "\n" }
+            output += String(repeating: "  ", count: depth)
+        }
         output += "<" + node.tag
         for (key, value) in node.attributes.sorted(by: { $0.key < $1.key }) {
             if definition {
@@ -169,11 +179,14 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
         for item in node.contents {
             switch item {
             case .node(let child):
-                render(child, insideDefinition: definition,
+                render(child, depth: depth + 1, pretty: childrenPretty, insideDefinition: definition,
                        drawable: drawable && !definition && node.tag != "defs" && node.tag != "symbol"
                            && node.attributes["display"] != "none", into: &output)
             case .text(let text): output += Self.escape(text)
             }
+        }
+        if childrenPretty {
+            output += "\n" + String(repeating: "  ", count: depth)
         }
         output += "</" + node.tag + ">"
     }
