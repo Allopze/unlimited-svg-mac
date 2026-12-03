@@ -1,6 +1,14 @@
 import AppKit
 import SwiftUI
 
+private let sourceBackground = NSColor(name: nil) { appearance in
+    var color = NSColor.textBackgroundColor
+    appearance.performAsCurrentDrawingAppearance {
+        color = color.blended(withFraction: 0.045, of: .labelColor) ?? color
+    }
+    return color
+}
+
 struct SVGSourceView: NSViewRepresentable {
     let source: String
     let streaming: Bool
@@ -24,7 +32,7 @@ final class SVGSourceScrollView: NSScrollView {
 
     init() {
         super.init(frame: .zero)
-        backgroundColor = .textBackgroundColor
+        backgroundColor = sourceBackground
         hasVerticalScroller = true
         hasHorizontalScroller = true
         autohidesScrollers = true
@@ -33,7 +41,7 @@ final class SVGSourceScrollView: NSScrollView {
         textView.isSelectable = true
         textView.isRichText = false
         textView.usesFindBar = true
-        textView.backgroundColor = .textBackgroundColor
+        textView.backgroundColor = sourceBackground
         textView.textContainerInset = NSSize(width: 10, height: 12)
         textView.textContainer?.lineFragmentPadding = 0
         textView.textContainer?.widthTracksTextView = false
@@ -120,7 +128,7 @@ private final class SourceLineNumbers: NSRulerView {
         self.textView = textView
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
-        ruleThickness = 48
+        ruleThickness = 42
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -145,10 +153,8 @@ private final class SourceLineNumbers: NSRulerView {
     }
 
     override func drawHashMarksAndLabels(in rect: NSRect) {
-        NSColor.controlBackgroundColor.setFill()
+        sourceBackground.setFill()
         bounds.fill()
-        NSColor.separatorColor.setFill()
-        NSRect(x: bounds.maxX - 1, y: bounds.minY, width: 1, height: bounds.height).fill()
 
         guard let textView, let manager = textView.layoutManager, let container = textView.textContainer else { return }
         let origin = textView.textContainerOrigin

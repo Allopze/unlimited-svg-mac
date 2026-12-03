@@ -5,6 +5,7 @@ struct SVGPreview: NSViewRepresentable {
     let svg: String
     let checkerboard: Bool
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
 
     private static let rootAttribute = /\s(width|height|viewBox)="([^"]*)"/
     private static let length = /([+-]?(?:\d*\.\d+|\d+\.?\d*)(?:[eE][+-]?\d+)?)(px|in|cm|mm|q|pt|pc)?/
@@ -59,7 +60,8 @@ struct SVGPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(view, svg: svg, checkerboard: checkerboard, colorScheme: colorScheme)
+        context.coordinator.update(view, svg: svg, checkerboard: checkerboard, colorScheme: colorScheme,
+                                   increasedContrast: contrast == .increased)
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -77,17 +79,22 @@ struct SVGPreview: NSViewRepresentable {
         private struct Appearance: Equatable {
             let checkerboard: Bool
             let colorScheme: ColorScheme
+            let increasedContrast: Bool
 
             var scheme: String { colorScheme == .dark ? "dark" : "light" }
 
             var colors: (background: NSColor, tile: NSColor) {
-                let appearance = NSAppearance(named: colorScheme == .dark ? .darkAqua : .aqua)
-                var background = NSColor.textBackgroundColor
-                var tile = NSColor.separatorColor
-                appearance?.performAsCurrentDrawingAppearance {
-                    background = NSColor.textBackgroundColor.usingColorSpace(.sRGB) ?? background
-                    tile = NSColor.labelColor.usingColorSpace(.sRGB)?.withAlphaComponent(0.10) ?? tile
+                let name: NSAppearance.Name = if colorScheme == .dark {
+                    increasedContrast ? .accessibilityHighContrastDarkAqua : .darkAqua
+                } else {
+                    increasedContrast ? .accessibilityHighContrastAqua : .aqua
                 }
+                let appearance = NSAppearance(named: name)
+                var background = NSColor.windowBackgroundColor
+                appearance?.performAsCurrentDrawingAppearance {
+                    background = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? background
+                }
+                let tile = (colorScheme == .dark ? NSColor.white : .black).withAlphaComponent(increasedContrast ? 0.20 : 0.095)
                 return (background, tile)
             }
         }
@@ -122,8 +129,10 @@ struct SVGPreview: NSViewRepresentable {
         private var isRendering = false
         private var recovered = false
 
-        func update(_ view: WKWebView, svg: String, checkerboard: Bool, colorScheme: ColorScheme) {
-            let request = Request(svg: svg, appearance: Appearance(checkerboard: checkerboard, colorScheme: colorScheme))
+        func update(_ view: WKWebView, svg: String, checkerboard: Bool, colorScheme: ColorScheme, increasedContrast: Bool) {
+            let request = Request(svg: svg, appearance: Appearance(
+                checkerboard: checkerboard, colorScheme: colorScheme, increasedContrast: increasedContrast
+            ))
             guard request != latest else { return }
             latest = request
             if navigation == nil {

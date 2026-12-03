@@ -74,9 +74,17 @@ final class Workspace {
     private(set) var issue: (any Error)?
     var modelIssue: (any Error)?
     var image: InputImage?
-    private(set) var preview: String?
-    private(set) var raw = ""
+    private(set) var preview: CanvasSVG?
+    private(set) var previousPreview: CanvasSVG?
+    private(set) var raw = "" {
+        didSet {
+            let available = !raw.isEmpty
+            if hasRawSource != available { hasRawSource = available }
+        }
+    }
+    private var hasRawSource = false
     private(set) var exportable: String?
+    private(set) var exportBytes: Int?
     private(set) var metrics: InferenceMetrics?
     private(set) var readingImage = false
     private(set) var copyConfirmation: UUID?
@@ -84,6 +92,9 @@ final class Workspace {
     var showSource = false
     var checkerboard = true
     var zoom = 1.0
+    var canvasPan = CGPoint.zero
+    var comparisonMode = CanvasMode.sideBySide
+    var comparisonSplit = 0.5
 
     init() {
         let defaults = UserDefaults.standard
@@ -115,13 +126,25 @@ final class Workspace {
     var managing: Bool { refreshTask != nil || downloadTask != nil }
     var working: Bool { busy || managing || readingImage }
     var canGenerate: Bool { supported && !working && !readingImage && image != nil && entry.flatMap { readyModels[$0.id] } != nil }
-    var canCopy: Bool { exportable != nil || !raw.isEmpty }
+    var canCopy: Bool { hasRawSource || exportable != nil }
+    var canPreview: Bool { preview != nil || previousPreview != nil }
+    var hasResultRegion: Bool { busy || canCopy || canPreview }
+
+    func setCanvasZoom(_ value: Double) {
+        zoom = min(4, max(0.25, value))
+        if zoom <= 1 { canvasPan = .zero }
+    }
+
+    func fitCanvas() { setCanvasZoom(1) }
+
+    func selectComparison(_ mode: CanvasMode) {
+        if mode == .slider { showSource = false }
+        comparisonMode = mode
+    }
 
     func text(_ key: String.LocalizationValue) -> String {
         if language == .system { return String(localized: key) }
-        let resource = Bundle.main.path(forResource: language.rawValue, ofType: "lproj")
-        let bundle = resource.flatMap(Bundle.init(path:)) ?? .main
-        return String(localized: key, bundle: bundle, locale: locale)
+        return String(localized: LocalizedStringResource(key, locale: locale))
     }
 
     func display(_ error: any Error) -> String {
@@ -178,7 +201,10 @@ final class Workspace {
             do {
                 let loaded = try await Task.detached(operation: load).value
                 resetResult()
-                zoom = 1
+                fitCanvas()
+                comparisonMode = .sideBySide
+                comparisonSplit = 0.5
+                showSource = false
                 image = loaded
                 activity = .ready
             } catch {
@@ -190,7 +216,9 @@ final class Workspace {
     func generate() {
         guard canGenerate, let entry, let folder = readyModels[entry.id], let image else { return }
         idleTask?.cancel()
+        let lastPreview = preview
         resetResult()
+        previousPreview = lastPreview
         activity = .loading
         stopRequested = false
         let id = UUID()
@@ -205,8 +233,10 @@ final class Workspace {
                     Task { @MainActor in self?.apply(update, id: id) }
                 }
                 raw = result.document.source
-                preview = result.document.preview
                 exportable = result.document.preview
+                exportBytes = result.document.preview?.utf8.count
+                if let svg = result.document.preview { setPreview(svg) }
+                else { preview = nil }
                 metrics = result.metrics
                 switch result.status {
                 case .complete: activity = .complete
@@ -244,13 +274,17 @@ final class Workspace {
         case .streaming(let source, let metrics, let document):
             self.metrics = metrics
             if raw != source { raw = source }
-            if let document { preview = document.preview }
+            if let document {
+                if let svg = document.preview { setPreview(svg) }
+                else if preview != nil { preview = nil }
+            }
             if activity == .encoding { activity = .generating }
         }
     }
 
     private func finishConversion() {
         generationID = nil
+        if previousPreview != nil { previousPreview = nil }
         conversion = nil
         idleTask = Task {
             do { try await Task.sleep(for: .seconds(300)) } catch { return }
@@ -262,9 +296,16 @@ final class Workspace {
         issue = nil
         raw = ""
         preview = nil
+        previousPreview = nil
         exportable = nil
+        exportBytes = nil
         metrics = nil
         copyConfirmation = nil
+    }
+
+    private func setPreview(_ svg: String) {
+        if preview?.source != svg { preview = CanvasSVG(source: svg) }
+        if previousPreview != nil { previousPreview = nil }
     }
 
     func copy() {
