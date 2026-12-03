@@ -20,6 +20,8 @@ Open the signed and notarized `UnlimitedSVG.dmg` from a published GitHub Release
 2. Drop an image on the workspace, choose **Open Image** (⌘O), or paste an image (⌘V).
 3. Press ⌘↩ to generate, or Escape to stop. Use **Source** to inspect the result and ⌘S to export it.
 
+The toolbar's **Adaptive** mode is the default and can retry a detected generation loop locally. **Fast** runs the original single-pass decoder. **Refine (Experimental)** evaluates the render and tries a limited number of local vector repairs, keeping only measured improvements.
+
 | Model | Download size | Unified memory recommendation |
 | --- | ---: | ---: |
 | Q8, recommended | 3.57 GB | 16 GB |

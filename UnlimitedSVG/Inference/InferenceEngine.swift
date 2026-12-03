@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Metal
 import MLX
@@ -10,10 +11,29 @@ public struct InferenceMetrics: Sendable {
     public let firstToken: Double?
     public let peakBytes: Int64?
     public let rssBytes: Int64?
+    public let loops: Int
+    public let recoveries: Int
+    public let similarity: Double?
+    public let refinementAttempts: Int
+    public let refinements: Int
+
+    static var processPeakRSS: Int64? {
+        var usage = rusage()
+        return getrusage(RUSAGE_SELF, &usage) == 0 ? Int64(usage.ru_maxrss) : nil
+    }
+}
+
+public enum GenerationMode: String, CaseIterable, Sendable {
+    case fast, adaptive, refine
+}
+
+public enum InferencePhase: Sendable {
+    case generating, recovering, evaluating, refining, merging
 }
 
 public enum InferenceUpdate: Sendable {
     case loading, loaded(Double), encoding, streaming(String, InferenceMetrics, SVGDocument?)
+    case phase(InferencePhase)
 }
 
 public struct InferenceResult: Sendable {
@@ -35,12 +55,12 @@ public actor InferenceEngine {
     public init() { executor = ModelExecutor() }
 
     public func generate(
-        model folder: URL, precision: String, image: Data,
+        model folder: URL, precision: String, image: Data, mode: GenerationMode = .fast,
         update: @escaping @Sendable (InferenceUpdate) -> Void
     ) async throws -> InferenceResult {
         guard generation == nil, unloading == nil else { throw InferenceError.busy }
         let task = Task {
-            try await executor.generate(folder: folder, precision: precision, image: image, update: update)
+            try await executor.generate(folder: folder, precision: precision, image: image, mode: mode, update: update)
         }
         generation = task
         defer { generation = nil }
@@ -88,7 +108,7 @@ private actor ModelExecutor {
     }
 
     func generate(
-        folder: URL, precision: String, image: Data,
+        folder: URL, precision: String, image: Data, mode: GenerationMode,
         update: @Sendable (InferenceUpdate) -> Void
     ) throws -> InferenceResult {
         do {
@@ -122,7 +142,30 @@ private actor ModelExecutor {
                 }
                 guard let model else { throw InferenceError.unavailable }
                 update(.encoding)
-                return try model.generate(image: image, update: update)
+                guard mode == .refine else {
+                    return try model.generate(image: image, mode: mode, update: update)
+                }
+                var prepared: Canvas.Prepared?
+                let base = try model.generate(pixels: {
+                    let input = try Canvas.prepare(image)
+                    prepared = input
+                    return input.pixels
+                }, mode: .adaptive, update: update)
+                guard let prepared else { return base }
+                return Refinement.run(base, prepared: prepared, generate: { crop, limit, deadline in
+                    do {
+                        return try autoreleasepool {
+                            try model.generate(pixels: { try prepared.crop(crop) }, mode: .adaptive,
+                                               tokenLimit: limit, deadline: deadline, update: { event in
+                                if case .phase(.recovering) = event { update(event) }
+                                if case .phase(.generating) = event { update(.phase(.refining)) }
+                            })
+                        }
+                    } catch {
+                        self.unload()
+                        return nil
+                    }
+                }, update: update)
             }
         } catch is CancellationError {
             return GenerationOutput().finish(stopped: true)

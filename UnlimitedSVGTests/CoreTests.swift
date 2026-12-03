@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Synchronization
@@ -189,4 +190,132 @@ private final class SimulatedNetwork: URLProtocol, @unchecked Sendable {
     guardrail = RepeatGuard()
     #expect(guardrail.feed("<svg>" + loop.prefix(54).joined()) == nil)
     #expect(guardrail.feed("<svg>" + loop.joined())?.rule == .numeric)
+}
+
+@Test func localizesTokenLoopsAndKeepsPositionedMotifs() {
+    func detect(_ pieces: [String], ids: [Int]) -> Int? {
+        var bytes: [UInt8] = []
+        var ends = [0]
+        for piece in pieces {
+            bytes.append(contentsOf: piece.utf8)
+            ends.append(bytes.count)
+        }
+        return GenerationLoop.start(tokens: ids, byteEnds: ends, bytes: bytes)
+    }
+
+    let prefix = ["<svg>", "<circle r='1'/>"]
+    let path = ["<path d='", "M2 3", "L4 5", "Z'/>", "\n"]
+    let pieces = prefix + Array(repeating: path, count: 22).flatMap { $0 }
+    let ids = [101, 102] + Array(repeating: [1, 2, 3, 4, 5], count: 22).flatMap { $0 }
+    #expect(detect(pieces, ids: ids) == 2)
+
+    let varied = (0..<64).map { "<use href='#glyph' x='\($0)' y='12'/>" }
+    #expect(detect(varied, ids: Array(varied.indices)) == nil)
+    let same = (0..<64).map { i in
+        i.isMultiple(of: 2) ? "<path fill='red' d='M1 2Z'/>" : "<path d='M1 2Z'  fill='red' />"
+    }
+    #expect(detect(same, ids: Array(same.indices)) == 0)
+    let stoppedGradient = Array(repeating: "<stop offset='1' stop-color='blue'/>", count: 64)
+    #expect(detect(stoppedGradient, ids: Array(repeating: 50, count: 64)) == nil)
+
+    let commands = ["<svg><path d='M1 2"] + Array(repeating: " L1 2", count: 63)
+    #expect(detect(commands, ids: [100] + Array(repeating: 55, count: 63)) == 1)
+}
+
+@Test func generationCheckpointRestoresSplitTagAndRetainsBestPartial() {
+    var output = GenerationOutput()
+    func append(_ bytes: String, token: Int) -> GenerationOutput.Decision {
+        output.bytes.append(contentsOf: bytes.utf8)
+        return output.record(token, adaptive: true, update: { _ in })
+    }
+
+    _ = append("<svg><path d='M1 2'/></sv", token: 10)
+    _ = append("X discarded", token: 11)
+    output.rewind(to: 1, exhausted: false, update: { _ in })
+    #expect(output.tokens == [10])
+    guard case .complete = append("g>", token: 12) else {
+        Issue.record("The restored closing scanner missed an SVG close")
+        return
+    }
+    #expect(output.finish(stopped: false).document.complete)
+    output.rewind(to: 0, exhausted: true, update: { _ in })
+    let result = output.finish(stopped: false)
+    #expect(result.status == .repetition)
+    #expect(result.document.preview?.contains("<path") == true)
+    #expect(result.metrics.tokens == 3)
+    #expect(result.metrics.recoveries == 1)
+}
+
+@Test func fullLogitSamplerAppliesNucleusPenaltyAndBranchExclusions() {
+    let strategy = RecoverySampling(temperature: 0.4, topK: 3, topP: 0.4, penalty: 1.2, tokens: 10)
+    let logits: [Float] = [9.5, 10, 9, 8, .nan]
+    var seed: UInt64 = 17
+    #expect(strategy.choose(logits, recent: [], excluding: [], seed: &seed) == 1)
+    #expect(strategy.choose(logits, recent: [1], excluding: [], seed: &seed) == 0)
+    #expect(strategy.choose(logits, recent: [1], excluding: [0], seed: &seed) == 2)
+}
+
+@Test func composesDisjointEditableSVGWithGradientIDsAndTransform() throws {
+    let base = SVGDocument(raw: #"<svg width="100" height="100" viewBox="10 20 100 100"><defs><linearGradient id="paint"><stop offset="0" stop-color="red"/></linearGradient></defs><rect x="10" y="20" width="100" height="100" fill="url(#paint)"/></svg>"#)
+    let local = SVGDocument(raw: ##"<svg viewBox="30 40 20 20"><defs><linearGradient id="paint"><stop offset="0" stop-color="blue"/></linearGradient><linearGradient id="other" href="#paint"/><clipPath id="outside"><rect x="30" y="40" width="20" height="20"/></clipPath></defs><g clip-path="url(#outside)" opacity=".5"><rect width="20" height="20" transform="translate(30 40)" fill="url(#other)"/></g></svg>"##)
+    let rect = CGRect(x: 25, y: 25, width: 50, height: 50)
+    let merged = try #require(SVGComposition.replace(in: base, with: local,
+                                                     viewport: CGRect(x: 0, y: 0, width: 100, height: 100),
+                                                     crop: rect, patch: rect))
+    let svg = try #require(merged.preview)
+    #expect(svg.contains("href=\"#repair--local-paint\""))
+    #expect(svg.contains("url(#repair--local-outside)"))
+    #expect(svg.contains("url(#paint)"))
+    #expect(!svg.contains("<image"))
+    let raster = try #require(VisualRaster.render(merged, width: 100, height: 100))
+    let outside = raster.color(at: 10 * 100 + 10)
+    let inside = raster.color(at: 50 * 100 + 50)
+    #expect(outside.x > 0.95 && outside.z < 0.05)
+    #expect(inside.z > 0.95 && inside.x > 0.45 && inside.x < 0.55)
+    #expect((122...135).contains(raster.rgba[(50 * 100 + 50) * 4 + 3]))
+}
+
+@Test func visualFeedbackAcceptsOnlyLocalizedImprovements() throws {
+    let baseline = SVGDocument(raw: #"<svg viewBox="0 0 128 128"><rect width="128" height="128" fill="white"/></svg>"#)
+    let target = SVGDocument(raw: #"<svg viewBox="0 0 128 128"><rect width="128" height="128" fill="white"/><rect x="49" y="49" width="30" height="30" fill="black"/></svg>"#)
+    let reference = try #require(VisualRaster.render(target, width: 128, height: 128))
+    let previous = try #require(VisualRaster.render(baseline, width: 128, height: 128))
+    let before = try VisualQuality(reference: reference, output: previous)
+    let full = CGRect(x: 0, y: 0, width: 128, height: 128)
+    let region = try #require(before.regions(in: full).first)
+    #expect(before.regions(in: full).count == 1)
+    #expect(region.contains(CGRect(x: 49, y: 49, width: 30, height: 30)))
+    let best = try VisualQuality(reference: reference, output: reference)
+    #expect(best.improves(before, inside: region, before: previous, after: reference))
+    #expect(!before.improves(best, inside: region, before: reference, after: previous))
+}
+
+@Test func refinementKeepsLastAcceptedResultAcrossRejectedCrops() throws {
+    let edge = Canvas.edge
+    let frame = CGRect(x: 0, y: 0, width: edge, height: edge)
+    var pixels = [UInt8](repeating: 255, count: edge * edge * 3)
+    for origin in [384, 1_344] {
+        for row in origin..<(origin + 192) {
+            let start = (row * edge + origin) * 3
+            pixels.replaceSubrange(start..<(start + 192 * 3), with: repeatElement(0, count: 192 * 3))
+        }
+    }
+    let prepared = Canvas.Prepared(pixels: pixels, content: frame)
+    let base = SVGDocument(raw: #"<svg viewBox="0 0 2048 2048"><rect width="2048" height="2048" fill="white"/></svg>"#)
+    let metrics = GenerationOutput().finish(stopped: false).metrics
+    let result = Refinement.run(.init(status: .complete, document: base, metrics: metrics), prepared: prepared,
+                               generate: { crop, _, _ in
+        let origin = crop.midX < 1_000 ? 384 : 1_344
+        let local = SVGDocument(raw: """
+        <svg viewBox="\(crop.minX) \(crop.minY) \(crop.width) \(crop.height)">
+          <rect x="\(crop.minX)" y="\(crop.minY)" width="\(crop.width)" height="\(crop.height)" fill="white"/>
+          <rect x="\(origin)" y="\(origin)" width="192" height="192" fill="\(origin == 384 ? "black" : "white")"/>
+        </svg>
+        """)
+        return .init(status: .complete, document: local, metrics: metrics)
+    }, update: { _ in })
+    #expect(result.status == .complete)
+    #expect(result.metrics.refinementAttempts == 2)
+    #expect(result.metrics.refinements == 1)
+    #expect(result.document.source != base.source)
 }

@@ -46,3 +46,66 @@ The app links only system dynamic libraries and embeds a 4,629,392-byte Metal li
 ## Remaining coverage
 
 Developer ID signing, Apple notarization, GitHub-hosted execution, and installation on a second clean Mac require the corresponding environment or credentials. The KV cache test reaches 32,768 positions with synthetic keys and values. Engine tests exercised timer-triggered unload's idle guard and explicit unload. The full five-minute UI countdown was not measured. A real SVG that reaches the context limit and a physical out-of-memory event still need dedicated tests.
+
+## Adaptive and Refine validation
+
+The mode benchmark covers simple shapes, a landscape, patterned graphics, gradients, the upstream illustration, a dense spiral drawing that reproduces a Q8 loop and a pattern that reproduces early EOS in Q8. It prints one `MODE` line per precision, image and mode. Lines include the completion status, validation of the exported SVG, loop and recovery counts, visual similarity, first-token latency, decode rate, total time, MLX and process RSS peaks, token and SVG sizes, element counts, and attempted and accepted crops. Decode rate omits the first-token latency of each inference pass. Total time covers all passes and visual evaluation, excluding checkpoint loading. The visual score is specific to this evaluator and its 256-pixel raster. The Fast and Adaptive loop counts use their respective detection rules.
+
+```sh
+scripts/test.sh build-for-testing -configuration Release ENABLE_TESTABILITY=YES
+
+UNLIMITEDSVG_TEST_Q8="/absolute/path/to/Unlimited-SVG-MLX-Q8" \
+UNLIMITEDSVG_TEST_BF16="/absolute/path/to/Unlimited-SVG-MLX-BF16" \
+UNLIMITEDSVG_TEST_MODES=1 \
+xcrun xctest .build/xcode/Build/Products/Release/UnlimitedSVGTests.xctest
+```
+
+`UNLIMITEDSVG_TEST_MODE_CASES` accepts comma-separated fixture names or absolute image paths. `UNLIMITEDSVG_TEST_MODE_SELECTION` selects from `fast,adaptive,refine`. `UNLIMITEDSVG_TEST_MODE_PRECISION` restricts the benchmark to `q8` or `bf16`. The recovery test uses `loop-spirals.png` and covers completed and exhausted recovery paths and cancellation during rewind. The benchmark flag adds the sampling comparison. `UNLIMITEDSVG_TEST_RECOVERY_CASE` overrides the image, and `UNLIMITEDSVG_TEST_RECOVERY_PRECISION` selects a checkpoint, defaulting to Q8. Set `UNLIMITEDSVG_TEST_REFERENCES` to include intermediate tensor parity and the live decoder rewind check.
+
+### Sampling experiment
+
+All three schedules used the same spiral input with each checkpoint. The table lists the first recovery window. Subsequent windows increased temperature, candidate counts and repetition penalties with the number of attempts.
+
+| Schedule | Temperature | Top-k | Top-p | Penalty | Window | Q8 result / score / time | BF16 result / score / time |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| Short | 0.15 | 8 | 0.85 | 1.02 | 16 | Complete / 0.8184 / 17.83 s | Repetition / — / 26.68 s |
+| Moderate | 0.25 | 12 | 0.90 | 1.04 | 32 | Complete / 0.7090 / 15.02 s | Repetition / — / 37.66 s |
+| Wide | 0.55 | 32 | 0.94 | 1.07 | 48 | Incomplete / — / 81.48 s | Complete / 0.7774 / 23.78 s |
+
+Q8 uses the short schedule, which completed after one attempt. BF16 uses the wide schedule, which completed after three attempts. Calibration used one naturally looping fixture for both precisions.
+
+### Release benchmark on the 16 GiB M1 Pro
+
+Each row covers seven inputs. A valid export includes a structurally valid partial preview. A completed loop recovery requires a detected loop followed by a complete model output. Times, decode rates and output sizes are medians. MLX peak is the largest run allocation and RSS is the largest process lifetime reading. Each image ran in Fast, Adaptive and Refine order with a reused model. The table uses the BF16 spiral rerun with the calibrated policy.
+
+| Precision and mode | Complete | Valid export | Inputs with loops | Completed loop recoveries | First token | Decode tokens/s | Total | Peak MLX / RSS | Source bytes / elements | Accepted crops |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q8 Fast | 5/7 | 7/7 | 1 | 0 | 5.63 s | 162.0 | 7.77 s | 4.24 / 2.89 GB | 669 / 9 | 0 |
+| Q8 Adaptive | 6/7 | 7/7 | 1 | 1 | 5.39 s | 156.5 | 9.90 s | 4.31 / 2.89 GB | 1,273 / 19 | 0 |
+| Q8 Refine | 6/7 | 7/7 | 1 | 1 | 5.54 s | 161.8 | 15.71 s | 4.31 / 2.89 GB | 1,273 / 19 | 3 |
+| BF16 Fast | 6/7 | 7/7 | 1 | 0 | 6.24 s | 105.9 | 10.37 s | 7.41 / 3.26 GB | 975 / 19 | 0 |
+| BF16 Adaptive | 7/7 | 7/7 | 1 | 1 | 6.80 s | 108.1 | 10.41 s | 7.41 / 3.26 GB | 1,273 / 19 | 0 |
+| BF16 Refine | 7/7 | 7/7 | 1 | 1 | 5.32 s | 106.3 | 18.72 s | 7.41 / 3.26 GB | 2,294 / 19 | 3 |
+
+Both precisions reproduced the same SVG in Fast and Adaptive on every input that completed without recovery. Across those paired inputs the median change in Adaptive elapsed time was +1.0% for Q8 and −0.5% for BF16. Q8 completed the spiral after one rewind and BF16 after three. The dense grid still ended early in Q8, and Adaptive and Refine kept its exportable partial SVG.
+
+The BF16 spiral passed the XML checks and produced a bitmap. CoreSVG reported an incorrect parameter count in a cubic path command, which can omit geometry in clients that enforce the path grammar. The completion counts measure document closure and XML structure.
+
+The Release regression suite passed 25 tests. It compared Q8 and BF16 intermediate tensors and reference outputs, replayed Q8 logits after a real Metal cache rewind, cancelled during recovery, switched models and unloaded the engine. Three separately gated tests were skipped in that run. The mode benchmark and sampling comparisons ran separately.
+
+### Representative visual results
+
+| Input and mode | Status | Visual score | First token | Decode tokens/s | Total | Peak MLX | Source bytes | Elements |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Q8 spiral loop, Fast | Repetition | — | 5.63 s | 160.3 | 11.29 s | 4.23 GB | 100 | 2 |
+| Q8 spiral loop, Adaptive | Complete | 0.8184 | 6.56 s | 156.5 | 16.88 s | 4.23 GB | 3,060 | 22 |
+| BF16 spiral loop, Fast | Repetition | — | 5.71 s | 109.6 | 13.67 s | 7.33 GB | 100 | 2 |
+| BF16 spiral loop, Adaptive | Complete | 0.7774 | 5.60 s | 99.1 | 23.99 s | 7.33 GB | 2,294 | 9 |
+| Q8 repeated motifs, Adaptive | Complete | 0.9735 | 5.38 s | 158.5 | 13.01 s | 4.23 GB | 3,696 | 71 |
+| Q8 repeated motifs, Refine | Complete | 0.9829 | 5.28 s | 161.8 | 27.08 s | 4.23 GB | 6,503 | 115 |
+| Q8 upstream illustration, Adaptive | Complete | 0.9927 | 5.76 s | 134.8 | 9.71 s | 4.23 GB | 1,402 | 22 |
+| Q8 upstream illustration, Refine | Complete | 0.9942 | 5.82 s | 152.6 | 15.71 s | 4.31 GB | 2,330 | 38 |
+| BF16 dense grid, Adaptive | Complete | 0.5997 | 7.39 s | 95.3 | 10.41 s | 7.33 GB | 975 | 19 |
+| BF16 dense grid, Refine | Complete | 0.6148 | 6.60 s | 102.0 | 31.05 s | 7.33 GB | 7,700 | 141 |
+
+Refine also raised the BF16 motif score from 0.9842 to 0.9925 and the BF16 illustration score from 0.9885 to 0.9936. Refine remains experimental. The additional inference passes increase total time and can increase SVG size.

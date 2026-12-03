@@ -23,6 +23,7 @@ struct SVGTokenizer {
     private let inverse: [Int: String]
     private let added: [String: Int]
     private let special: Set<Int>
+    let recoveryExcludedIDs: Set<Int>
     private let splits: [NSRegularExpression]
     private let addedPattern: NSRegularExpression
     private let ranks: [Pair: Int]
@@ -70,6 +71,8 @@ struct SVGTokenizer {
         self.added = added
         inverse = byID
         special = Set(specialTokens.filter(\.special).map(\.id))
+        recoveryExcludedIDs = special.subtracting([1]).union([0, ModelConfiguration.imageID])
+            .union((0..<ModelConfiguration.vocabulary).filter { byID[$0] == nil })
         let alternatives = added.keys.sorted { $0.utf8.count > $1.utf8.count }
             .map(NSRegularExpression.escapedPattern(for:))
         addedPattern = try NSRegularExpression(pattern: alternatives.joined(separator: "|"))

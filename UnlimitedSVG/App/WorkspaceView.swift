@@ -1,4 +1,5 @@
 import SwiftUI
+import UnlimitedSVGCore
 
 struct WorkspaceView: View {
     @Bindable var workspace: Workspace
@@ -72,6 +73,19 @@ struct WorkspaceView: View {
             .disabled(!workspace.supported || workspace.busy || workspace.entries.isEmpty)
         }
         ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Picker("Generation Mode", selection: $workspace.mode) {
+                    Text("Fast").tag(GenerationMode.fast)
+                    Text("Adaptive").tag(GenerationMode.adaptive)
+                    Text("Refine (Experimental)").tag(GenerationMode.refine)
+                }
+            } label: {
+                Label(modeTitle, systemImage: "slider.horizontal.3")
+            }
+            .help("Generation Mode")
+            .disabled(workspace.busy)
+        }
+        ToolbarItem(placement: .primaryAction) {
             Button("Export SVG…", systemImage: "square.and.arrow.up", action: workspace.export)
                 .labelStyle(.iconOnly)
                 .help("Export SVG…")
@@ -82,6 +96,14 @@ struct WorkspaceView: View {
             conversionButton
         }
         .visibilityPriority(.high)
+    }
+
+    private var modeTitle: LocalizedStringKey {
+        switch workspace.mode {
+        case .fast: "Fast"
+        case .adaptive: "Adaptive"
+        case .refine: "Refine (Experimental)"
+        }
     }
 
     private var conversionButton: some View {
@@ -418,7 +440,7 @@ private struct WorkspaceStatusBar: View {
         switch workspace.activity {
         case .failed: Color(nsColor: .systemRed)
         case .stopping, .repeated, .incomplete, .stopped: Color(nsColor: .systemOrange)
-        case .loading, .encoding, .generating: .accentColor
+        case .loading, .encoding, .generating, .recovering, .evaluating, .refining, .merging: .accentColor
         case .complete: Color(nsColor: .systemGreen)
         case .ready, .checking: .secondary
         }
@@ -441,6 +463,10 @@ private extension Workspace {
         case .loading: "Loading model…"
         case .encoding: "Encoding image…"
         case .generating: "Generating SVG…"
+        case .recovering: "Recovering generation…"
+        case .evaluating: "Evaluating SVG…"
+        case .refining: "Refining a region…"
+        case .merging: "Merging SVG…"
         case .stopping: "Stopping…"
         case .complete: "SVG generated"
         case .incomplete: "Incomplete SVG"

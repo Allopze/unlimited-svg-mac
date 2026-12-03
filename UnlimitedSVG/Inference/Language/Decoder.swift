@@ -32,9 +32,16 @@ struct KVCache {
 struct Decoder {
     let weights: Checkpoint
     private var caches = Array(repeating: KVCache(), count: ModelConfiguration.decoderDepth)
-    private var offset = 0
+    private(set) var offset = 0
 
     init(_ weights: Checkpoint) { self.weights = weights }
+
+    // The caller drains the stream before reusing slots. Each layer exposes only
+    // the range through the new end on its next append.
+    mutating func rewind(to position: Int) {
+        precondition((0...offset).contains(position))
+        offset = position
+    }
 
     mutating func forward(_ prefix: Tensor, checkCancelled: () throws -> Void) throws -> Tensor {
         var hidden = prefix

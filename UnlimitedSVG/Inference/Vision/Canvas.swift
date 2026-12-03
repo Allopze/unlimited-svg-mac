@@ -3,10 +3,33 @@ import Foundation
 import ImageIO
 
 enum Canvas {
-    private static let edge = ModelConfiguration.canvas
+    static let edge = ModelConfiguration.canvas
     private static let coefficientBits = 22
 
     static func pixels(from data: Data) throws -> [UInt8] {
+        try prepare(data).pixels
+    }
+
+    struct Prepared {
+        let pixels: [UInt8]
+        let content: CGRect
+
+        func crop(_ square: CGRect) throws -> [UInt8] {
+            let side = Int(square.width)
+            precondition(side > 0 && square.width == square.height
+                         && CGRect(x: 0, y: 0, width: edge, height: edge).contains(square))
+            var rgb: [UInt8] = []
+            rgb.reserveCapacity(side * side * 3)
+            for y in Int(square.minY)..<Int(square.maxY) {
+                try Task.checkCancellation()
+                let start = (y * edge + Int(square.minX)) * 3
+                rgb.append(contentsOf: pixels[start..<(start + side * 3)])
+            }
+            return try resize(rgb, width: side, height: side, toWidth: edge, toHeight: edge)
+        }
+    }
+
+    static func prepare(_ data: Data) throws -> Prepared {
         guard data.count <= 32 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -56,16 +79,17 @@ enum Canvas {
         let dw = max(1, Int((Double(w) * scale).rounded(.toNearestOrEven)))
         let dh = max(1, Int((Double(h) * scale).rounded(.toNearestOrEven)))
         let fitted = try resize(rgb, width: w, height: h, toWidth: dw, toHeight: dh)
-        if dw == edge && dh == edge { return fitted }
         let x = Int((Double(edge - dw) / 2).rounded(.toNearestOrEven))
         let y = Int((Double(edge - dh) / 2).rounded(.toNearestOrEven))
+        let frame = CGRect(x: x, y: y, width: dw, height: dh)
+        if dw == edge && dh == edge { return Prepared(pixels: fitted, content: frame) }
         var canvas = [UInt8](repeating: 127, count: edge * edge * 3)
         for row in 0..<dh {
             let start = ((row + y) * edge + x) * 3
             let fittedStart = row * dw * 3
             canvas.replaceSubrange(start..<(start + dw * 3), with: fitted[fittedStart..<(fittedStart + dw * 3)])
         }
-        return canvas
+        return Prepared(pixels: canvas, content: frame)
     }
 
     private struct Raster {

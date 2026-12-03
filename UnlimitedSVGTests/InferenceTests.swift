@@ -20,6 +20,9 @@ private let environment = ProcessInfo.processInfo.environment
 private let q8Model = environment["UNLIMITEDSVG_TEST_Q8"].map { URL(filePath: $0) }
 private let bf16Model = environment["UNLIMITEDSVG_TEST_BF16"].map { URL(filePath: $0) }
 private let references = environment["UNLIMITEDSVG_TEST_REFERENCES"].map { URL(filePath: $0) }
+private let recoveryCase = environment["UNLIMITEDSVG_TEST_RECOVERY_CASE"] ?? "loop-spirals.png"
+private let recoveryPrecision = environment["UNLIMITEDSVG_TEST_RECOVERY_PRECISION"] ?? (q8Model == nil ? "bf16" : "q8")
+private let recoveryModel = recoveryPrecision == "bf16" ? bf16Model : q8Model
 private let catalogURL = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .appending(path: "UnlimitedSVG/Resources/Models.json")
 
@@ -179,6 +182,29 @@ func kvCachePreservesPositionsToContextLimit() {
     }
 }
 
+@Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+func kvCacheOverwritesSpeculativeAndDiscardedPositions() {
+    Device.withDefaultDevice(.gpu) {
+        let stream = Stream.defaultStream(.gpu)
+        var cache = KVCache()
+        func append(_ values: [Int32], at offset: Int) -> (Tensor, Tensor) {
+            cache.append(Tensor(values, [1, 1, values.count, 1]),
+                         Tensor(values.map { -$0 }, [1, 1, values.count, 1]), at: offset)
+        }
+        let prefix = Array(repeating: Int32(11), count: 1_024)
+        let _ = append(prefix, at: 0)
+        let (stale, _) = append([12, 13, 14], at: 1_024)
+        stale.asyncEval()
+        stream.synchronize()
+        let (keys, values) = append([20], at: 1_024)
+        #expect(keys.value.asArray(Int32.self) == prefix + [20])
+        #expect(values.value.asArray(Int32.self) == prefix.map { -$0 } + [-20])
+        let later = append([21], at: 1_025)
+        #expect(later.0.value.asArray(Int32.self) == prefix + [20, 21])
+        stream.synchronize()
+    }
+}
+
 @Suite(.serialized)
 struct RealInferenceTests {
     private struct Reference: Decodable {
@@ -243,6 +269,14 @@ struct RealInferenceTests {
                     print("\(id) screened=\(screened) \(result.metrics)")
                 }
 
+                var adaptiveIDs: [Int] = []
+                let adaptive = try model.generate(image: image, mode: .adaptive,
+                                                  observeToken: { adaptiveIDs.append($0) }, update: { _ in })
+                #expect(adaptive.status == .complete)
+                #expect(adaptive.metrics.recoveries == 0)
+                #expect(adaptiveIDs == expected.ids)
+                #expect(adaptive.document.source == expected.raw)
+
                 if id == "q8" {
                     let sample = try Data(contentsOf: fixtures.appending(path: "anionex-sample.png"))
                     let reference = try Reference(fixture: "q8-anionex-sample.json")
@@ -256,6 +290,151 @@ struct RealInferenceTests {
             Memory.clearCache()
             print("\(id) after unload activeBytes=\(Memory.activeMemory) cacheBytes=\(Memory.cacheMemory)")
         }
+    }
+
+    @Test(.enabled(if: environment["UNLIMITEDSVG_TEST_MODES"] == "1" && (q8Model != nil || bf16Model != nil)))
+    func modeBenchmark() async throws {
+        let fixtureNames = environment["UNLIMITEDSVG_TEST_MODE_CASES"]?.split(separator: ",").map(String.init)
+            ?? ["solid-shapes.png", "mountains.png", "repeated-motifs.png", "gradients.png", "anionex-sample.png",
+                "loop-spirals.png", "early-eos-pattern.png"]
+        let modes = environment["UNLIMITEDSVG_TEST_MODE_SELECTION"]?.split(separator: ",")
+            .compactMap { GenerationMode(rawValue: String($0)) } ?? GenerationMode.allCases
+        for (precision, folder) in [("q8", q8Model), ("bf16", bf16Model)] {
+            guard let folder,
+                  environment["UNLIMITEDSVG_TEST_MODE_PRECISION"].map({ $0 == precision }) ?? true else { continue }
+            let engine = InferenceEngine()
+            for name in fixtureNames {
+                let url = name.hasPrefix("/") ? URL(filePath: name) : fixtures.appending(path: name)
+                let image = try Data(contentsOf: url)
+                let prepared = try Canvas.prepare(image)
+                var baseline: InferenceResult?
+                var adaptive: InferenceResult?
+                for mode in modes {
+                    let result = try await engine.generate(model: folder, precision: precision, image: image,
+                                                           mode: mode, update: { _ in })
+                    let quality = try Refinement.evaluate(result.document, prepared: prepared)?.quality.similarity
+                    let valid = result.document.preview.map { SVGDocument(raw: $0).complete } ?? false
+                    let stats = result.metrics
+                    let report = "MODE \(precision) \(url.lastPathComponent) \(mode.rawValue) status=\(result.status)"
+                        + " valid=\(valid) loops=\(stats.loops) recoveries=\(stats.recoveries)"
+                        + " visual=\(quality ?? -1) first=\(stats.firstToken ?? -1) tps=\(stats.tps)"
+                        + " total=\(stats.elapsed) peak=\(stats.peakBytes ?? -1) rss=\(stats.rssBytes ?? -1)"
+                        + " tokens=\(stats.tokens) svgBytes=\(result.document.source.utf8.count)"
+                        + " elements=\(result.document.elementCount) crops=\(stats.refinementAttempts)"
+                        + " accepted=\(stats.refinements)\n"
+                    FileHandle.standardError.write(Data(report.utf8))
+                    if result.status == .complete { #expect(valid) }
+                    if mode == .fast { baseline = result }
+                    if mode == .adaptive {
+                        adaptive = result
+                        if let baseline, baseline.status == .complete, stats.loops == 0 {
+                            #expect(result.document.source == baseline.document.source)
+                        }
+                    }
+                    if mode == .refine, let adaptive, stats.refinements == 0 {
+                        #expect(result.document.source == adaptive.document.source)
+                    }
+                }
+            }
+            await engine.unload()
+            #expect(Memory.cacheMemory == 0)
+        }
+    }
+
+    @Test(.enabled(if: recoveryModel != nil))
+    func realRecoveryStrategiesAndCancellation() async throws {
+        let folder = try #require(recoveryModel)
+        let name = recoveryCase
+        let url = name.hasPrefix("/") ? URL(filePath: name) : fixtures.appending(path: name)
+        let image = try Data(contentsOf: url)
+        let isBF16 = recoveryPrecision == "bf16"
+        let variants: [(String, RecoveryPolicy?)] = [
+            ("default", nil),
+            ("moderate", .init(attempts: 3, strategies: [
+                .init(temperature: 0.25, topK: 12, topP: 0.90, penalty: 1.04, tokens: 32),
+                .init(temperature: 0.45, topK: 24, topP: 0.93, penalty: 1.07, tokens: 64),
+                .init(temperature: 0.65, topK: 40, topP: 0.95, penalty: 1.10, tokens: 96),
+            ])),
+            (isBF16 ? "short" : "wide", isBF16 ? .short : .wide),
+        ]
+        try autoreleasepool {
+            let model = try SVGModel(folder, inventory: Checkpoint.inspect(folder))
+            let prepared = try Canvas.prepare(image)
+            let compare = environment["UNLIMITEDSVG_TEST_MODES"] == "1"
+                || environment["UNLIMITEDSVG_TEST_RECOVERY_CASE"] != nil
+            for (name, policy) in variants.prefix(compare ? variants.count : 1) {
+                let result = try model.generate(pixels: { prepared.pixels }, mode: .adaptive,
+                                                recovery: policy, update: { _ in })
+                let quality = try Refinement.evaluate(result.document, prepared: prepared)?.quality.similarity
+                let report = "RECOVERY \(recoveryPrecision) \(name) status=\(result.status) loops=\(result.metrics.loops)"
+                    + " attempts=\(result.metrics.recoveries) tokens=\(result.metrics.tokens)"
+                    + " visual=\(quality ?? -1) total=\(result.metrics.elapsed)\n"
+                FileHandle.standardError.write(Data(report.utf8))
+                #expect(result.metrics.recoveries > 0)
+                if name == "default", url.lastPathComponent == "loop-spirals.png" {
+                    #expect(result.status == .complete)
+                    #expect(result.metrics.loops > 0)
+                }
+            }
+            if url.lastPathComponent == "loop-spirals.png" {
+                let exhausted = try model.generate(pixels: { prepared.pixels }, mode: .adaptive,
+                                                   recovery: .init(attempts: 0, strategies: []), update: { _ in })
+                #expect(exhausted.status == .repetition)
+                #expect(exhausted.metrics.loops == 1)
+                #expect(exhausted.metrics.recoveries == 0)
+                #expect(exhausted.document.preview.map { SVGDocument(raw: $0).complete } == true)
+            }
+        }
+        Memory.clearCache()
+        let stopped = try await Task.detached {
+            let model = try SVGModel(folder, inventory: Checkpoint.inspect(folder))
+            return try model.generate(image: image, mode: .adaptive) { update in
+                if case .phase(.recovering) = update { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }.value
+        #expect(stopped.status == .stopped)
+        #expect(stopped.metrics.recoveries == 1)
+        #expect(stopped.document.preview != nil)
+        Memory.clearCache()
+        #expect(Memory.cacheMemory == 0)
+    }
+
+    @Test(.enabled(if: q8Model != nil && references != nil))
+    func decoderRewindReplaysCachedPrefixLogits() throws {
+        let folder = try #require(q8Model)
+        let directory = try #require(references)
+        try autoreleasepool {
+            let arrays = try MLX.loadArrays(url: directory.appending(path: "q8/ref.safetensors"))
+            let prefix = Tensor(try #require(arrays["prefix"]))
+            let ids = try Reference(fixture: "q8-mountains.json").ids
+            let stream = Stream.defaultStream(.gpu)
+            defer { stream.synchronize() }
+            try MLX.withError { errors in
+                let check = { try errors.check() }
+                let weights = try Checkpoint(folder, inventory: Checkpoint.inspect(folder), check: check)
+                var decoder = Decoder(weights)
+                _ = try decoder.forward(prefix, checkCancelled: check)
+                for id in ids.prefix(12) {
+                    let state = try decoder.forward(token: Tensor([Int32(id)], [1]), checkCancelled: check)
+                    state.eval()
+                }
+                let position = decoder.offset
+                let chosen = Tensor([Int32(ids[12])], [1])
+                let expected = decoder.logits(try decoder.forward(token: chosen, checkCancelled: check))
+                expected.eval()
+                for id in [ids[13], ids[14], ids[15]] {
+                    let following = try decoder.forward(token: Tensor([Int32(id)], [1]), checkCancelled: check)
+                    following.asyncEval()
+                }
+                stream.synchronize()
+                decoder.rewind(to: position)
+                let replay = decoder.logits(try decoder.forward(token: chosen, checkCancelled: check))
+                #expect(decoder.offset == position + 1)
+                #expect(replay.value.asArray(Float.self) == expected.value.asArray(Float.self))
+            }
+        }
+        Memory.clearCache()
+        #expect(Memory.cacheMemory == 0)
     }
 
     @Test(.enabled(if: q8Model != nil))
@@ -287,7 +466,7 @@ struct RealInferenceTests {
         await #expect(throws: InferenceError.invalidCheckpoint) {
             try await engine.generate(model: badFolder, precision: "q8", image: image) { _ in }
         }
-        let restart = try await engine.generate(model: q8, precision: "q8", image: image) { _ in }
+        let restart = try await engine.generate(model: q8, precision: "q8", image: image, mode: .adaptive) { _ in }
         #expect(restart.status == .complete)
         await #expect(throws: InferenceError.invalidImage) {
             try await engine.generate(model: q8, precision: "q8", image: Data()) { _ in }
@@ -295,7 +474,7 @@ struct RealInferenceTests {
 
         let next = bf16Model ?? q8
         let precision = bf16Model == nil ? "q8" : "bf16"
-        let switched = try await engine.generate(model: next, precision: precision, image: image) { _ in }
+        let switched = try await engine.generate(model: next, precision: precision, image: image, mode: .refine) { _ in }
         #expect(switched.status == .complete)
         let encoding = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let interrupted = Task {

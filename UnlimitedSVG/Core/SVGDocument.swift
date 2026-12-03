@@ -4,6 +4,8 @@ public struct SVGDocument: Sendable {
     public let source: String
     public let preview: String?
     public let complete: Bool
+    public let elementCount: Int
+    let drawingCount: Int
 
     public init(raw: String) {
         let first = raw.firstMatch(of: /<svg(?=[\s\/>])/)
@@ -16,7 +18,7 @@ public struct SVGDocument: Sendable {
         }
         guard first != nil, source.utf8.count <= 5_000_000,
               !raw.contains(/(?i)<!\s*(?:doctype|entity)|<\?xml-stylesheet/)
-        else { preview = nil; complete = false; return }
+        else { preview = nil; complete = false; elementCount = 0; drawingCount = 0; return }
 
         let parser = XMLParser(data: Data(source.utf8))
         let builder = SVGBuilder()
@@ -27,6 +29,8 @@ public struct SVGDocument: Sendable {
         let valid = parser.parse()
         complete = valid && builder.closed && !builder.rejected
         preview = builder.rejected ? nil : builder.render()
+        elementCount = builder.rejected ? 0 : builder.elementCount
+        drawingCount = builder.rejected ? 0 : builder.drawingCount
     }
 }
 
@@ -37,6 +41,7 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
         clipPath mask pattern symbol use text tspan title desc
         """.split(separator: " ").flatMap { $0.split(whereSeparator: \.isWhitespace) }.map(String.init))
     private static let geometry: Set<String> = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon"]
+    private static let gradients: Set<String> = ["linearGradient", "radialGradient"]
     private static let attributes = Set("""
         id width height x y x1 y1 x2 y2 cx cy r rx ry fx fy fr d points transform viewBox preserveAspectRatio
         fill fill-opacity fill-rule stroke stroke-width stroke-opacity stroke-linecap stroke-linejoin
@@ -62,6 +67,8 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
     private var stack: [Node?] = []
     private var ids: [String: Node] = [:]
     private var count = 0
+    private(set) var elementCount = 0
+    private(set) var drawingCount = 0
     private(set) var closed = false
     private(set) var rejected = false
 
@@ -128,20 +135,30 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
     func render() -> String? {
         guard let root else { return nil }
         var output = ""
-        render(root, insideDefinition: false, into: &output)
+        render(root, insideDefinition: false, drawable: true, into: &output)
         return output
     }
 
-    private func render(_ node: Node, insideDefinition: Bool, into output: inout String) {
+    private func render(_ node: Node, insideDefinition: Bool, drawable: Bool, into output: inout String) {
         // Local use references may only instantiate a single leaf, never a subtree or another use.
         if node.tag == "use" {
             guard !insideDefinition, let target = node.attributes["href"].flatMap({ ids[String($0.dropFirst())] }),
                   Self.geometry.contains(target.tag), target.contents.isEmpty else { return }
         }
+        elementCount += 1
+        if drawable, Self.geometry.contains(node.tag) || node.tag == "use" || node.tag == "text" {
+            drawingCount += 1
+        }
         let definition = insideDefinition || ["mask", "clipPath", "pattern", "linearGradient", "radialGradient"].contains(node.tag)
         output += "<" + node.tag
         for (key, value) in node.attributes.sorted(by: { $0.key < $1.key }) {
-            if definition && (["clip-path", "mask", "href"].contains(key) || value.hasPrefix("url(")) { continue }
+            if definition {
+                if key == "href" {
+                    guard Self.gradients.contains(node.tag), safeGradientChain(from: node) else { continue }
+                } else if ["clip-path", "mask"].contains(key) || value.hasPrefix("url(") {
+                    continue
+                }
+            }
             output += " " + key + "=\"" + Self.escape(value) + "\""
         }
         if node.contents.isEmpty {
@@ -151,11 +168,25 @@ private final class SVGBuilder: NSObject, XMLParserDelegate {
         output += ">"
         for item in node.contents {
             switch item {
-            case .node(let child): render(child, insideDefinition: definition, into: &output)
+            case .node(let child):
+                render(child, insideDefinition: definition,
+                       drawable: drawable && !definition && node.tag != "defs" && node.tag != "symbol"
+                           && node.attributes["display"] != "none", into: &output)
             case .text(let text): output += Self.escape(text)
             }
         }
         output += "</" + node.tag + ">"
+    }
+
+    private func safeGradientChain(from node: Node) -> Bool {
+        var seen = Set<ObjectIdentifier>()
+        var current = node
+        while let href = current.attributes["href"] {
+            guard seen.count < 16, seen.insert(ObjectIdentifier(current)).inserted,
+                  let next = ids[String(href.dropFirst())], Self.gradients.contains(next.tag) else { return false }
+            current = next
+        }
+        return true
     }
 
     private static func escape(_ text: String) -> String {

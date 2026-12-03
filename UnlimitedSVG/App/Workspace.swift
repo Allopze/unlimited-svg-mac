@@ -40,7 +40,10 @@ enum WorkspaceError: Error { case image, unsupported }
 
 @Observable @MainActor
 final class Workspace {
-    enum Activity { case checking, ready, loading, encoding, generating, stopping, complete, incomplete, repeated, stopped, failed }
+    enum Activity {
+        case checking, ready, loading, encoding, generating, recovering, evaluating, refining, merging
+        case stopping, complete, incomplete, repeated, stopped, failed
+    }
     enum DownloadState { case idle, downloading, pausing, paused, cancelling, failed }
     enum Language: String, CaseIterable { case system, en, zhHans = "zh-Hans" }
 
@@ -59,6 +62,7 @@ final class Workspace {
 
     let supported: Bool
     var language: Language { didSet { defaults.set(language == .system ? nil : language.rawValue, forKey: "language") } }
+    var mode: GenerationMode { didSet { defaults.set(mode.rawValue, forKey: "generationMode") } }
     var downloadSource: DownloadSource { didSet { defaults.set(downloadSource == .auto ? nil : downloadSource.rawValue, forKey: "source") } }
     var selected: String?
     var modelsRoot: URL
@@ -89,6 +93,7 @@ final class Workspace {
         modelsRoot = defaults.string(forKey: "modelsRoot").map { URL(filePath: $0, directoryHint: .isDirectory) } ?? store.defaultModels
         imported = defaults.dictionary(forKey: "imported") as? [String: String] ?? [:]
         language = Language(rawValue: defaults.string(forKey: "language") ?? "") ?? .system
+        mode = GenerationMode(rawValue: defaults.string(forKey: "generationMode") ?? "") ?? .adaptive
         downloadSource = DownloadSource(rawValue: defaults.string(forKey: "source") ?? "") ?? .auto
         selected = defaults.string(forKey: "selected")
         let resources = Bundle.main.resourceURL ?? Bundle.main.bundleURL
@@ -189,13 +194,14 @@ final class Workspace {
         activity = .loading
         stopRequested = false
         let id = UUID()
+        let mode = mode
         generationID = id
         conversion = Task { [self] in
             defer { finishConversion() }
             do {
                 try await store.validate(entry, at: folder)
                 guard !stopRequested else { activity = .stopped; return }
-                let result = try await engine.generate(model: folder, precision: entry.id, image: image.data) { [weak self] update in
+                let result = try await engine.generate(model: folder, precision: entry.id, image: image.data, mode: mode) { [weak self] update in
                     Task { @MainActor in self?.apply(update, id: id) }
                 }
                 raw = result.document.source
@@ -227,11 +233,19 @@ final class Workspace {
         switch update {
         case .loading: activity = .loading
         case .loaded, .encoding: activity = .encoding
+        case .phase(let phase):
+            activity = switch phase {
+            case .generating: .generating
+            case .recovering: .recovering
+            case .evaluating: .evaluating
+            case .refining: .refining
+            case .merging: .merging
+            }
         case .streaming(let source, let metrics, let document):
             self.metrics = metrics
             if raw != source { raw = source }
-            if let svg = document?.preview { preview = svg }
-            if activity != .generating { activity = .generating }
+            if let document { preview = document.preview }
+            if activity == .encoding { activity = .generating }
         }
     }
 
