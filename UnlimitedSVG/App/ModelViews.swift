@@ -111,6 +111,7 @@ struct SettingsView: View {
     @Bindable var workspace: Workspace
     @State private var confirmingClear = false
     @State private var deleting: ModelEntry?
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         Form {
@@ -118,6 +119,7 @@ struct SettingsView: View {
                 Picker("Language", selection: $workspace.language) {
                     Text("System").tag(Workspace.Language.system)
                     Text(verbatim: "English").tag(Workspace.Language.en)
+                    Text(verbatim: "Español").tag(Workspace.Language.es)
                     Text(verbatim: "简体中文").tag(Workspace.Language.zhHans)
                 }
                 Picker("Download Source", selection: $workspace.downloadSource) {
@@ -125,7 +127,33 @@ struct SettingsView: View {
                     Text(verbatim: DownloadSource.huggingFace.label).tag(DownloadSource.huggingFace)
                     Text(verbatim: DownloadSource.modelScope.label).tag(DownloadSource.modelScope)
                 }
+                Toggle("Auto-generate when opening or pasting an image", isOn: $workspace.autoGenerateOnLoad)
             }
+
+            Section("Inference & Context") {
+                Toggle("Allow Extended Context > 32K (Experimental)", isOn: $workspace.generationOptions.allowExtendedContext)
+                if workspace.generationOptions.allowExtendedContext {
+                    Picker("Extended Context Limit", selection: $workspace.generationOptions.extendedContextLimit) {
+                        Text("48K tokens").tag(49_152)
+                        Text("64K tokens").tag(65_536)
+                    }
+                    Text("Uses NTK-aware RoPE scaling beyond the 32,768-token training context; output quality may degrade and KV cache memory increases.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Stepper(value: $workspace.generationOptions.refine.maxRegions, in: 1...4) {
+                    LabeledContent("Refine Max Regions") {
+                        Text(workspace.generationOptions.refine.maxRegions, format: .number)
+                    }
+                }
+                Picker("Refine Crop Token Limit", selection: $workspace.generationOptions.refine.cropTokenLimit) {
+                    Text("1,024").tag(1_024)
+                    Text("1,536 (Default)").tag(1_536)
+                    Text("2,048").tag(2_048)
+                    Text("3,072").tag(3_072)
+                }
+            }
+
             Section("Model Storage") {
                 LabeledContent("Location") {
                     Text(verbatim: workspace.modelsRoot.path(percentEncoded: false))
@@ -151,19 +179,98 @@ struct SettingsView: View {
                     }
                 }
             }
-            Section("Application Data") {
+
+            Section("System & Memory") {
+                if let diag = workspace.diagnostics {
+                    LabeledContent("Unified Memory") {
+                        Text(Int64(diag.totalPhysicalBytes), format: .byteCount(style: .memory))
+                    }
+                    LabeledContent("Metal Recommended Budget") {
+                        Text(Int64(diag.metalRecommendedWorkingSetBytes), format: .byteCount(style: .memory))
+                    }
+                    LabeledContent("MLX Active / Cache") {
+                        Text("\(diag.mlxActiveBytes, format: .byteCount(style: .memory)) / \(diag.mlxCacheBytes, format: .byteCount(style: .memory))")
+                    }
+                    LabeledContent("Loaded Model") {
+                        Text(diag.loadedModelID.map { "MLX \($0.uppercased())" } ?? String(localized: "None"))
+                            .foregroundStyle(.secondary)
+                    }
+                    if diag.hasActiveSession {
+                        LabeledContent("Active Continuation Session") {
+                            Text("\(diag.activeSessionTokens, format: .number) tokens · \(diag.activeSessionKVBytes, format: .byteCount(style: .memory))")
+                        }
+                    }
+                }
+                HStack {
+                    Button("Unload Model & Free RAM") {
+                        workspace.unloadModelNow()
+                    }
+                    .disabled(workspace.working || workspace.diagnostics?.loadedModelID == nil)
+
+                    Button("Refresh") {
+                        Task { await workspace.refreshDiagnostics() }
+                    }
+                }
+            }
+
+            Section("History & Application Data") {
+                Stepper(value: Binding(
+                    get: { workspace.history.maxEntries },
+                    set: { workspace.history.maxEntries = $0 }
+                ), in: 10...250, step: 10) {
+                    LabeledContent("History Capacity") {
+                        Text("\(workspace.history.maxEntries, format: .number) snapshots")
+                    }
+                }
+                Button("Clear Conversion History", role: .destructive) {
+                    workspace.history.clearAll()
+                }
                 Button("Open Data Folder", action: workspace.openData)
                 Button("Clear Download Cache", action: workspace.clearDownloads)
                 Button("Clear All App Data…", role: .destructive) { confirmingClear = true }
             }
+
+            Section("Updates") {
+                LabeledContent("Version") {
+                    Text(verbatim: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.0")
+                }
+                HStack {
+                    Button("Check for Updates…") {
+                        workspace.checkForUpdates()
+                    }
+                    .disabled(workspace.checkingUpdates)
+                    if workspace.checkingUpdates {
+                        ProgressView().controlSize(.small)
+                    }
+                }
+                if let release = workspace.latestRelease {
+                    if release.isNewer {
+                        HStack {
+                            Text("Update available: \(release.tagName)")
+                            Spacer()
+                            Button("Open Release") { openURL(release.htmlURL) }
+                        }
+                    } else {
+                        Text("You are up to date (\(release.tagName)).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if let updateError = workspace.updateError {
+                    Text(updateError)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             if let error = workspace.modelIssue {
                 Label(workspace.display(error), systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 550, height: 500)
+        .frame(width: 580, height: 600)
         .disabled(workspace.working)
+        .task { await workspace.refreshDiagnostics() }
         .confirmationDialog("Clear All App Data?", isPresented: $confirmingClear) {
             Button("Clear All App Data", role: .destructive, action: workspace.clearData)
         } message: {

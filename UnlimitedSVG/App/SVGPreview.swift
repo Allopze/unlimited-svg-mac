@@ -1,10 +1,61 @@
+import AppKit
 import SwiftUI
 import WebKit
 
+enum CanvasBackground: Equatable, Hashable, Codable, Sendable {
+    case checkerboard
+    case white
+    case black
+    case neutralGray
+    case custom(r: UInt8, g: UInt8, b: UInt8)
+
+    var storageString: String {
+        switch self {
+        case .checkerboard: "checkerboard"
+        case .white: "white"
+        case .black: "black"
+        case .neutralGray: "neutralGray"
+        case .custom(let r, let g, let b): "custom:\(r),\(g),\(b)"
+        }
+    }
+
+    init?(storageString: String) {
+        switch storageString {
+        case "checkerboard": self = .checkerboard
+        case "white": self = .white
+        case "black": self = .black
+        case "neutralGray": self = .neutralGray
+        default:
+            guard storageString.hasPrefix("custom:") else { return nil }
+            let parts = storageString.dropFirst(7).split(separator: ",").compactMap { UInt8($0) }
+            guard parts.count == 3 else { return nil }
+            self = .custom(r: parts[0], g: parts[1], b: parts[2])
+        }
+    }
+
+    var swiftUIColor: Color {
+        switch self {
+        case .checkerboard: Color(nsColor: .windowBackgroundColor)
+        case .white: .white
+        case .black: .black
+        case .neutralGray: Color(nsColor: NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        case .custom(let r, let g, let b):
+            Color(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255, opacity: 1)
+        }
+    }
+}
+
 struct SVGPreview: NSViewRepresentable {
     let svg: String
-    let checkerboard: Bool
+    let background: CanvasBackground
     var crop: CGRect? = nil
+    var viewportSize: CGSize = .zero
+    var fitSize: CGSize = .zero
+    var zoom: CGFloat = 1
+    var pan: CGPoint = .zero
+    var wireframe: Bool = false
+    var heatmapPNG: Data? = nil
+    var heatmapOpacity: Double = 0.55
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -61,8 +112,21 @@ struct SVGPreview: NSViewRepresentable {
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
-        context.coordinator.update(view, svg: svg, crop: crop, checkerboard: checkerboard,
-                                   colorScheme: colorScheme, increasedContrast: contrast == .increased)
+        context.coordinator.update(
+            view,
+            svg: svg,
+            crop: crop,
+            background: background,
+            viewportSize: viewportSize,
+            fitSize: fitSize,
+            zoom: zoom,
+            pan: pan,
+            wireframe: wireframe,
+            heatmapPNG: heatmapPNG,
+            heatmapOpacity: heatmapOpacity,
+            colorScheme: colorScheme,
+            increasedContrast: contrast == .increased
+        )
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -78,39 +142,78 @@ struct SVGPreview: NSViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         private struct Appearance: Equatable {
-            let checkerboard: Bool
+            let background: CanvasBackground
+            let wireframe: Bool
             let colorScheme: ColorScheme
             let increasedContrast: Bool
 
             var scheme: String { colorScheme == .dark ? "dark" : "light" }
 
-            var colors: (background: NSColor, tile: NSColor) {
+            var colors: (windowBackground: NSColor, stageBackground: NSColor, tile: NSColor, wireStroke: NSColor) {
                 let name: NSAppearance.Name = if colorScheme == .dark {
                     increasedContrast ? .accessibilityHighContrastDarkAqua : .darkAqua
                 } else {
                     increasedContrast ? .accessibilityHighContrastAqua : .aqua
                 }
                 let appearance = NSAppearance(named: name)
-                var background = NSColor.windowBackgroundColor
+                var windowBg = NSColor.windowBackgroundColor
                 appearance?.performAsCurrentDrawingAppearance {
-                    background = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? background
+                    windowBg = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? windowBg
                 }
                 let tile = (colorScheme == .dark ? NSColor.white : .black).withAlphaComponent(increasedContrast ? 0.20 : 0.095)
-                return (background, tile)
+                let stageBg: NSColor
+                let wireStroke: NSColor
+                switch background {
+                case .checkerboard:
+                    stageBg = windowBg
+                    wireStroke = colorScheme == .dark
+                        ? NSColor(srgbRed: 0.38, green: 0.85, blue: 1, alpha: 1)
+                        : NSColor(srgbRed: 0.05, green: 0.35, blue: 0.85, alpha: 1)
+                case .white:
+                    stageBg = .white
+                    wireStroke = NSColor(srgbRed: 0.05, green: 0.35, blue: 0.85, alpha: 1)
+                case .black:
+                    stageBg = .black
+                    wireStroke = NSColor(srgbRed: 0.38, green: 0.85, blue: 1, alpha: 1)
+                case .neutralGray:
+                    stageBg = NSColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1)
+                    wireStroke = .white
+                case .custom(let r, let g, let b):
+                    stageBg = NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+                    let lum = (0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)) / 255.0
+                    wireStroke = lum < 0.5
+                        ? NSColor(srgbRed: 0.38, green: 0.85, blue: 1, alpha: 1)
+                        : NSColor(srgbRed: 0.05, green: 0.35, blue: 0.85, alpha: 1)
+                }
+                return (windowBg, stageBg, tile, wireStroke)
+            }
+        }
+
+        private struct Layout: Equatable {
+            let stageLeft: CGFloat
+            let stageTop: CGFloat
+            let stageWidth: CGFloat
+            let stageHeight: CGFloat
+            let crop: CGRect?
+            let heatmapOpacity: Double
+
+            var stageStyle: String {
+                "left: \(stageLeft)px; top: \(stageTop)px; width: \(stageWidth)px; height: \(stageHeight)px;"
+            }
+
+            var artworkStyle: String {
+                guard let crop else { return "" }
+                let width = 100 / crop.width
+                let height = 100 / crop.height
+                return "width: \(width)%; height: \(height)%; left: \(-crop.minX * width)%; top: \(-crop.minY * height)%;"
             }
         }
 
         private struct Request: Equatable {
             let svg: String
-            let crop: CGRect?
+            let heatmapPNG: Data?
+            let layout: Layout
             let appearance: Appearance
-
-            var imageStyle: String {
-                guard let crop else { return "" }
-                // Map the input bounds inside the model canvas onto the preview viewport.
-                let width = 100 / crop.width, height = 100 / crop.height
-                return "width: \(width)%; height: \(height)%; left: \(-crop.minX * width)%; top: \(-crop.minY * height)%; object-fit: fill;"
-            }
         }
 
         private static let contentWorld = WKContentWorld.world(name: "SVGPreview")
@@ -118,19 +221,63 @@ struct SVGPreview: NSViewRepresentable {
             if (appearance !== null) {
                 const style = document.documentElement.style;
                 style.colorScheme = appearance.scheme;
-                style.setProperty('--background', appearance.background);
+                style.setProperty('--window-bg', appearance.windowBackground);
+                style.setProperty('--stage-bg', appearance.stageBackground);
                 style.setProperty('--tile', appearance.tile);
-                document.body.classList.toggle('checkerboard', appearance.checkerboard);
+                style.setProperty('--wire-stroke', appearance.wireStroke);
+                document.getElementById('stage').classList.toggle('checkerboard', appearance.checkerboard);
+                document.body.classList.toggle('wireframe', appearance.wireframe);
             }
+            const stage = document.getElementById('stage');
+            if (stageStyle !== null) stage.style.cssText = stageStyle;
             const artwork = document.getElementById('artwork');
-            if (imageData !== null) {
-                const image = new Image();
-                image.alt = '';
-                image.src = 'data:image/svg+xml;base64,' + imageData;
-                await image.decode();
-                artwork.replaceChildren(image);
+            if (svgText !== null) {
+                let inserted = false;
+                try {
+                    const parser = new DOMParser();
+                    const parsed = parser.parseFromString(svgText, 'image/svg+xml');
+                    const root = parsed && parsed.documentElement;
+                    if (root && root.localName === 'svg' && !parsed.querySelector('parsererror')) {
+                        const imported = document.importNode(root, true);
+                        if (!imported.getAttribute('viewBox')) {
+                            const w = parseFloat(imported.getAttribute('width')) || 2048;
+                            const h = parseFloat(imported.getAttribute('height')) || 2048;
+                            if (w > 0 && h > 0) imported.setAttribute('viewBox', '0 0 ' + w + ' ' + h);
+                        }
+                        imported.setAttribute('width', '100%');
+                        imported.setAttribute('height', '100%');
+                        if (!imported.getAttribute('preserveAspectRatio')) {
+                            imported.setAttribute('preserveAspectRatio', hasCrop ? 'none' : 'xMidYMid meet');
+                        }
+                        artwork.replaceChildren(imported);
+                        inserted = true;
+                    }
+                } catch (e) {}
+                if (!inserted) {
+                    const image = new Image();
+                    image.alt = '';
+                    image.src = 'data:image/svg+xml;base64,' + svgBase64;
+                    await image.decode().catch(() => {});
+                    artwork.replaceChildren(image);
+                }
             }
-            if (artwork.firstElementChild) artwork.firstElementChild.style.cssText = imageStyle;
+            const svgEl = artwork.firstElementChild;
+            if (svgEl && svgEl.localName === 'svg') {
+                svgEl.setAttribute('preserveAspectRatio', hasCrop ? 'none' : 'xMidYMid meet');
+            }
+            if (artworkStyle !== null) artwork.style.cssText = artworkStyle;
+            const heatmap = document.getElementById('heatmap');
+            if (heatmapData !== null) {
+                if (heatmapData === '') {
+                    heatmap.removeAttribute('src');
+                    heatmap.style.display = 'none';
+                } else {
+                    heatmap.src = 'data:image/png;base64,' + heatmapData;
+                    heatmap.style.display = 'block';
+                }
+            }
+            heatmap.style.opacity = heatmapOpacity;
+            heatmap.style.cssText = (artwork.style.cssText || '') + '; opacity: ' + heatmapOpacity + '; display: ' + (heatmap.getAttribute('src') ? 'block' : 'none') + ';';
             """
 
         private var latest: Request?
@@ -140,11 +287,48 @@ struct SVGPreview: NSViewRepresentable {
         private var isRendering = false
         private var recovered = false
 
-        func update(_ view: WKWebView, svg: String, crop: CGRect?, checkerboard: Bool,
-                    colorScheme: ColorScheme, increasedContrast: Bool) {
-            let request = Request(svg: svg, crop: crop, appearance: Appearance(
-                checkerboard: checkerboard, colorScheme: colorScheme, increasedContrast: increasedContrast
-            ))
+        func update(
+            _ view: WKWebView,
+            svg: String,
+            crop: CGRect?,
+            background: CanvasBackground,
+            viewportSize: CGSize,
+            fitSize: CGSize,
+            zoom: CGFloat,
+            pan: CGPoint,
+            wireframe: Bool,
+            heatmapPNG: Data?,
+            heatmapOpacity: Double,
+            colorScheme: ColorScheme,
+            increasedContrast: Bool
+        ) {
+            let vw = max(1, viewportSize.width)
+            let vh = max(1, viewportSize.height)
+            let fw = fitSize.width > 0 ? fitSize.width : vw
+            let fh = fitSize.height > 0 ? fitSize.height : vh
+            let stageW = max(1, fw * zoom)
+            let stageH = max(1, fh * zoom)
+            let stageLeft = (vw - stageW) * 0.5 + vw * pan.x
+            let stageTop = (vh - stageH) * 0.5 + vh * pan.y
+
+            let request = Request(
+                svg: svg,
+                heatmapPNG: heatmapPNG,
+                layout: Layout(
+                    stageLeft: stageLeft,
+                    stageTop: stageTop,
+                    stageWidth: stageW,
+                    stageHeight: stageH,
+                    crop: crop,
+                    heatmapOpacity: heatmapOpacity
+                ),
+                appearance: Appearance(
+                    background: background,
+                    wireframe: wireframe,
+                    colorScheme: colorScheme,
+                    increasedContrast: increasedContrast
+                )
+            )
             guard request != latest else { return }
             latest = request
             if navigation == nil {
@@ -167,7 +351,9 @@ struct SVGPreview: NSViewRepresentable {
             isRendering = false
             submitted = nil
             let colors = appearance.colors
-            view.underPageBackgroundColor = colors.background
+            view.underPageBackgroundColor = colors.windowBackground
+            let stageClass = appearance.background == .checkerboard ? "checkerboard" : ""
+            let bodyClass = appearance.wireframe ? "wireframe" : ""
             navigation = view.loadHTMLString("""
                 <!doctype html>
                 <html><head><meta charset="utf-8">
@@ -175,38 +361,72 @@ struct SVGPreview: NSViewRepresentable {
                 <style>
                   :root {
                     color-scheme: \(appearance.scheme);
-                    --background: \(SVGPreview.cssColor(colors.background));
+                    --window-bg: \(SVGPreview.cssColor(colors.windowBackground));
+                    --stage-bg: \(SVGPreview.cssColor(colors.stageBackground));
                     --tile: \(SVGPreview.cssColor(colors.tile));
+                    --wire-stroke: \(SVGPreview.cssColor(colors.wireStroke));
                   }
-                  html,body,#artwork { margin: 0; width: 100%; height: 100%; overflow: hidden; }
-                  body { background-color: var(--background); }
-                  body.checkerboard {
+                  html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background-color: var(--window-bg); }
+                  #stage { position: absolute; overflow: hidden; background-color: var(--stage-bg); }
+                  #stage.checkerboard {
                     background-image: conic-gradient(var(--tile) 25%, transparent 0 50%, var(--tile) 0 75%, transparent 0);
                     background-size: 16px 16px;
                   }
-                  img { position: absolute; inset: 0 auto auto 0; width: 100%; height: 100%; object-fit: contain; }
-                </style></head><body class="\(appearance.checkerboard ? "checkerboard" : "")"><div id="artwork"></div></body></html>
+                  #artwork { position: absolute; inset: 0; width: 100%; height: 100%; }
+                  #artwork > svg, #artwork > img { display: block; width: 100%; height: 100%; }
+                  #artwork > img { object-fit: contain; }
+                  #heatmap { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; pointer-events: none; image-rendering: pixelated; display: none; }
+                  body.wireframe #artwork svg :is(path, rect, circle, ellipse, line, polyline, polygon, text, tspan) {
+                    fill: none !important;
+                    stroke: var(--wire-stroke) !important;
+                    stroke-width: 1.25px !important;
+                    vector-effect: non-scaling-stroke !important;
+                    opacity: 1 !important;
+                  }
+                </style></head>
+                <body class="\(bodyClass)"><div id="stage" class="\(stageClass)"><div id="artwork"></div><img id="heatmap" alt=""/></div></body>
+                </html>
                 """, baseURL: nil)
         }
 
         private func renderNext(in view: WKWebView) {
             guard let navigation, isReady, !isRendering, let latest, latest != submitted else { return }
-            var arguments: [String: Any] = ["imageData": NSNull(), "appearance": NSNull(), "imageStyle": latest.imageStyle]
+            var arguments: [String: Any] = [
+                "svgText": NSNull(),
+                "svgBase64": "",
+                "hasCrop": latest.layout.crop != nil,
+                "stageStyle": NSNull(),
+                "artworkStyle": latest.layout.artworkStyle,
+                "appearance": NSNull(),
+                "heatmapData": NSNull(),
+                "heatmapOpacity": latest.layout.heatmapOpacity
+            ]
+
             if latest.svg != submitted?.svg {
-                arguments["imageData"] = Data(latest.svg.utf8).base64EncodedString()
+                arguments["svgText"] = latest.svg
+                arguments["svgBase64"] = Data(latest.svg.utf8).base64EncodedString()
+            }
+            if latest.layout.stageStyle != submitted?.layout.stageStyle {
+                arguments["stageStyle"] = latest.layout.stageStyle
+            }
+            if latest.heatmapPNG != submitted?.heatmapPNG {
+                arguments["heatmapData"] = latest.heatmapPNG?.base64EncodedString() ?? ""
             }
             if latest.appearance != submitted?.appearance {
                 let appearance = latest.appearance
                 let colors = appearance.colors
-                view.underPageBackgroundColor = colors.background
+                view.underPageBackgroundColor = colors.windowBackground
                 arguments["appearance"] = [
                     "scheme": appearance.scheme,
-                    "checkerboard": appearance.checkerboard,
-                    "background": SVGPreview.cssColor(colors.background),
-                    "tile": SVGPreview.cssColor(colors.tile)
+                    "checkerboard": appearance.background == .checkerboard,
+                    "wireframe": appearance.wireframe,
+                    "windowBackground": SVGPreview.cssColor(colors.windowBackground),
+                    "stageBackground": SVGPreview.cssColor(colors.stageBackground),
+                    "tile": SVGPreview.cssColor(colors.tile),
+                    "wireStroke": SVGPreview.cssColor(colors.wireStroke)
                 ]
             }
-            // Keep one render in flight. Updates replace the pending request while it decodes.
+
             submitted = latest
             isRendering = true
             view.callAsyncJavaScript(Self.updatePage, arguments: arguments, in: nil, in: Self.contentWorld) { [weak self, weak view] _ in

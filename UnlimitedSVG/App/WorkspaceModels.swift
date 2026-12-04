@@ -41,6 +41,7 @@ extension Workspace {
         }
         if activity == .checking { activity = .ready }
         if found.isEmpty, lookForLegacy { showingModels = true }
+        await refreshDiagnostics()
     }
 
     func choose(_ entry: ModelEntry) {
@@ -49,6 +50,8 @@ extension Workspace {
         defaults.set(entry.id, forKey: "selected")
         refreshTask = Task {
             await engine.unload()
+            self.hasActiveSession = false
+            await self.refreshDiagnostics()
             refreshTask = nil
         }
     }
@@ -186,7 +189,13 @@ extension Workspace {
                 }
             }
             try await self.store.clearData()
-            for key in ["modelsRoot", "imported", "selected", "source", "language"] { self.defaults.removeObject(forKey: key) }
+            for key in [
+                "modelsRoot", "imported", "selected", "source", "language",
+                "generationMode", "autoGenerateOnLoad", "maxOutputTokens",
+                "allowExtendedContext", "extendedContextLimit", "samplingKind",
+                "samplingTemperature", "samplingSeed", "refineMaxRegions",
+                "refineCropTokens", "refineTimeout", "canvasBackground", "postProcessOptions"
+            ] { self.defaults.removeObject(forKey: key) }
             self.modelsRoot = self.store.defaultModels
             self.imported = [:]
             self.selected = nil
@@ -196,9 +205,20 @@ extension Workspace {
             self.downloadState = .idle
             self.downloadSource = .auto
             self.language = .system
+            self.mode = .adaptive
+            self.autoGenerateOnLoad = false
+            self.canvasBackground = .checkerboard
+            self.generationOptions = GenerationOptions()
+            self.postProcessOptions = SVGPostProcessOptions()
+            self.preprocessOptions = ImagePreprocessOptions()
+            self.resolvedAlphaBackground = .white
+            self.hasActiveSession = false
+            self.history.clearAll()
             self.resetResult()
+            self.originalImage = nil
             self.image = nil
             self.activity = .ready
+            await self.refreshDiagnostics()
         }
     }
 

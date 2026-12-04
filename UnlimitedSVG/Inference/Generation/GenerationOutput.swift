@@ -7,10 +7,11 @@ struct GenerationOutput {
         case proceed, complete, rewind(Int)
     }
 
-    private let started = ProcessInfo.processInfo.systemUptime
+    private var started = ProcessInfo.processInfo.systemUptime
     private var first: Double?
     private var last: Double = 0
     private var count = 0
+    private var runCount = 0
     private var lastUpdate: Double = 0
     private var lastPreview: Double = -1
     private var guardrail = RepeatGuard()
@@ -21,22 +22,72 @@ struct GenerationOutput {
     private var closingStates = [ClosingTag()]
     private var bestPartial: SVGDocument?
     private var exhausted = false
+    private var resumedFromTokens = 0
+    private var tokenBudget: Int?
+    private var usedVisualCache = false
     private(set) var tokens: [Int] = []
     private(set) var recoveries = 0
-    private var loops = 0
+    private(set) var loops = 0
     var bytes: [UInt8] = []
+
+    init(tokenBudget: Int? = nil, usedVisualCache: Bool = false, started: Double = ProcessInfo.processInfo.systemUptime) {
+        self.started = started
+        self.tokenBudget = tokenBudget
+        self.usedVisualCache = usedVisualCache
+    }
+
+    init(prefilledTokens: [Int], bytes: [UInt8], byteEnds: [Int], tokenBudget: Int, usedVisualCache: Bool,
+         started: Double = ProcessInfo.processInfo.systemUptime) {
+        precondition(byteEnds.count == prefilledTokens.count + 1)
+        precondition(byteEnds.first == 0 && byteEnds.last == bytes.count)
+        self.started = started
+        self.tokens = prefilledTokens
+        self.bytes = bytes
+        self.byteEnds = byteEnds
+        self.scannedBytes = bytes.count
+        self.resumedFromTokens = prefilledTokens.count
+        self.count = prefilledTokens.count
+        self.tokenBudget = tokenBudget
+        self.usedVisualCache = usedVisualCache
+        var states = [ClosingTag()]
+        states.reserveCapacity(prefilledTokens.count + 1)
+        var scanner = ClosingTag()
+        for index in prefilledTokens.indices {
+            _ = scanner.feed(bytes[byteEnds[index]..<byteEnds[index + 1]])
+            states.append(scanner)
+        }
+        self.closingTag = scanner
+        self.closingStates = states
+        retain(SVGDocument(raw: String(decoding: bytes, as: UTF8.self)))
+    }
+
+    mutating func prepareForContinuation(tokenBudget: Int, usedVisualCache: Bool,
+                                         started: Double = ProcessInfo.processInfo.systemUptime) {
+        self.started = started
+        first = nil
+        last = 0
+        runCount = 0
+        lastUpdate = 0
+        lastPreview = -1
+        guardrail = RepeatGuard()
+        exhausted = false
+        repetition = nil
+        resumedFromTokens = tokens.count
+        count = tokens.count
+        self.tokenBudget = tokenBudget
+        self.usedVisualCache = usedVisualCache
+    }
 
     mutating func record(_ token: Int, adaptive: Bool, update: (InferenceUpdate) -> Void) -> Decision {
         last = ProcessInfo.processInfo.systemUptime
         if first == nil { first = last }
         count += 1
+        runCount += 1
         let foundEnd = closingTag.feed(bytes[scannedBytes...])
         scannedBytes = bytes.count
-        if adaptive {
-            tokens.append(token)
-            byteEnds.append(bytes.count)
-            closingStates.append(closingTag)
-        }
+        tokens.append(token)
+        byteEnds.append(bytes.count)
+        closingStates.append(closingTag)
         let elapsed = last - started
         let shouldStream = elapsed - lastUpdate >= 0.18
         if foundEnd, SVGDocument(raw: raw).complete { return .complete }
@@ -54,7 +105,7 @@ struct GenerationOutput {
         }
         let preview = elapsed - lastPreview >= 0.65 ? SVGDocument(raw: raw) : nil
         if preview != nil { lastPreview = elapsed }
-        update(.streaming(raw, metrics(elapsed: elapsed, memory: false), preview))
+        update(.streaming(raw, metrics(elapsed: elapsed, memory: false, document: preview), preview))
         return .proceed
     }
 
@@ -76,7 +127,30 @@ struct GenerationOutput {
         let elapsed = ProcessInfo.processInfo.systemUptime - started
         lastUpdate = elapsed
         lastPreview = elapsed
-        update(.streaming(raw, metrics(elapsed: elapsed, memory: false), partial))
+        update(.streaming(raw, metrics(elapsed: elapsed, memory: false, document: partial), partial))
+    }
+
+    mutating func rewindToRepetitionBoundary() {
+        guard let repetition else { return }
+        let prefix = bytes.prefix(repetition.offset)
+        let pos: Int
+        if let lastGT = prefix.lastIndex(of: 62) {
+            let byteLimit = lastGT + 1
+            var boundary = 0
+            while boundary + 1 < byteEnds.count, byteEnds[boundary + 1] <= byteLimit {
+                boundary += 1
+            }
+            pos = boundary
+        } else {
+            pos = 0
+        }
+        tokens.removeSubrange(pos...)
+        bytes.removeSubrange(byteEnds[pos]...)
+        byteEnds.removeSubrange((pos + 1)...)
+        closingStates.removeSubrange((pos + 1)...)
+        closingTag = closingStates[pos]
+        scannedBytes = bytes.count
+        self.repetition = nil
     }
 
     func checkpointAfterEOS(retryFrom previous: Int?) -> Int? {
@@ -92,30 +166,49 @@ struct GenerationOutput {
         }
     }
 
-    func finish(stopped: Bool) -> InferenceResult {
-        let stats = metrics(elapsed: first == nil && stopped ? 0 : ProcessInfo.processInfo.systemUptime - started,
-                            memory: first != nil)
+    func finish(stopped: Bool, hitTokenLimit: Bool = false, kvCacheBytes: Int64? = nil) -> InferenceResult {
+        let elapsed = first == nil && stopped ? 0 : ProcessInfo.processInfo.systemUptime - started
         if let repetition {
             let prefix = bytes.prefix(repetition.offset)
             let partial = prefix.lastIndex(of: 62).map { String(decoding: prefix[...$0], as: UTF8.self) } ?? ""
-            return InferenceResult(status: .repetition, document: .init(raw: partial), metrics: stats)
+            let document = SVGDocument(raw: partial)
+            let stats = metrics(elapsed: elapsed, memory: first != nil, document: document, kvCacheBytes: kvCacheBytes)
+            return InferenceResult(status: .repetition, document: document, metrics: stats)
         }
         let current = SVGDocument(raw: raw)
         let document = !current.complete && (bestPartial?.drawingCount ?? 0) > current.drawingCount
             ? bestPartial ?? current : current
-        let status: InferenceResult.Status = document.complete ? .complete : stopped ? .stopped : exhausted ? .repetition : .incomplete
+        let status: InferenceResult.Status = document.complete ? .complete
+            : stopped ? .stopped
+            : exhausted ? .repetition
+            : hitTokenLimit ? .tokenLimitReached
+            : .incomplete
+        let stats = metrics(elapsed: elapsed, memory: first != nil, document: document, kvCacheBytes: kvCacheBytes)
         return InferenceResult(status: status, document: document, metrics: stats)
     }
 
-    private func metrics(elapsed: Double, memory: Bool) -> InferenceMetrics {
+    private func metrics(elapsed: Double, memory: Bool, document: SVGDocument?, kvCacheBytes: Int64? = nil) -> InferenceMetrics {
         let rss = memory ? InferenceMetrics.processPeakRSS : nil
-        return InferenceMetrics(tokens: count, elapsed: elapsed,
-                                tps: first.map { Double(count - 1) / max(last - $0, 0.01) } ?? 0,
-                                firstToken: first.map { $0 - started },
-                                peakBytes: memory && MTLCreateSystemDefaultDevice() != nil
-                                    ? Int64(Memory.peakMemory) : nil, rssBytes: rss,
-                                loops: loops, recoveries: recoveries, similarity: nil,
-                                refinementAttempts: 0, refinements: 0)
+        return InferenceMetrics(
+            tokens: count,
+            elapsed: elapsed,
+            tps: first.map { Double(max(0, runCount - 1)) / max(last - $0, 0.01) } ?? 0,
+            firstToken: first.map { $0 - started },
+            peakBytes: memory && MTLCreateSystemDefaultDevice() != nil
+                ? Int64(Memory.peakMemory) : nil,
+            rssBytes: rss,
+            loops: loops,
+            recoveries: recoveries,
+            similarity: nil,
+            refinementAttempts: 0,
+            refinements: 0,
+            tokenBudget: tokenBudget,
+            resumedFromTokens: resumedFromTokens,
+            usedVisualCache: usedVisualCache,
+            kvCacheBytes: kvCacheBytes,
+            elementCount: document?.elementCount ?? 0,
+            drawingCount: document?.drawingCount ?? 0
+        )
     }
 }
 

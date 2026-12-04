@@ -1,6 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 struct VisualRaster {
     let width: Int
@@ -38,17 +40,19 @@ struct VisualRaster {
     static func render(_ document: SVGDocument, width: Int, height: Int) -> Self? {
         autoreleasepool {
             guard let source = SVGComposition.rasterSource(document, width: width, height: height),
-                  let image = NSImage(data: Data(source.utf8)) else { return nil }
-            var rect = CGRect(x: 0, y: 0, width: width, height: height)
-            guard let frame = image.cgImage(forProposedRect: &rect, context: nil, hints: nil),
+                  let image = NSImage(data: Data(source.utf8)),
                   let space = CGColorSpace(name: CGColorSpace.sRGB),
                   let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                           bytesPerRow: width * 4, space: space,
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                                               | CGBitmapInfo.byteOrder32Big.rawValue),
                   let data = context.data else { return nil }
-            context.setBlendMode(.copy)
-            context.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: height))
+            let target = CGRect(x: 0, y: 0, width: width, height: height)
+            let graphics = NSGraphicsContext(cgContext: context, flipped: false)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = graphics
+            image.draw(in: target, from: .zero, operation: .copy, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
             return Self(width: width, height: height,
                         rgba: Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self),
                                                        count: width * height * 4)))
@@ -194,5 +198,57 @@ struct VisualQuality {
         return localGain > 0.012 * Double(localCount)
             && seamLoss <= 0.018 * Double(seamCount)
             && outsideChange <= 0.003 * Double(outsideCount) * 4 * 255
+    }
+
+    func heatmapPNGData() -> Data? {
+        guard width > 0, height > 0, pixelErrors.count == width * height,
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        for i in 0..<(width * height) {
+            let err = pixelErrors[i]
+            guard err.isFinite, err > 0.015 else { continue }
+            let t = min(1.0, max(0.0, (err - 0.015) / 0.35))
+            let rf: Double
+            let gf: Double
+            let bf: Double
+            if t < 0.5 {
+                let u = t * 2.0
+                rf = 1.0
+                gf = 0.86 - 0.39 * u
+                bf = 0.16 - 0.08 * u
+            } else {
+                let u = (t - 0.5) * 2.0
+                rf = 1.0 - 0.08 * u
+                gf = 0.47 - 0.33 * u
+                bf = 0.08 + 0.06 * u
+            }
+            let af = min(1.0, 0.18 + 0.72 * t)
+            let offset = i * 4
+            rgba[offset] = UInt8((rf * af * 255.0).rounded())
+            rgba[offset + 1] = UInt8((gf * af * 255.0).rounded())
+            rgba[offset + 2] = UInt8((bf * af * 255.0).rounded())
+            rgba[offset + 3] = UInt8((af * 255.0).rounded())
+        }
+        return rgba.withUnsafeMutableBytes { buffer -> Data? in
+            guard let base = buffer.baseAddress,
+                  let context = CGContext(
+                      data: base,
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bytesPerRow: width * 4,
+                      space: space,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                          | CGBitmapInfo.byteOrder32Big.rawValue
+                  ),
+                  let image = context.makeImage() else { return nil }
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(
+                data, UTType.png.identifier as CFString, 1, nil
+            ) else { return nil }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { return nil }
+            return data as Data
+        }
     }
 }

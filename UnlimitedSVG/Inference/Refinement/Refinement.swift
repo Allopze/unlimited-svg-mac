@@ -3,9 +3,6 @@ import CoreGraphics
 
 enum Refinement {
     private static let side = 256
-    private static let maxRegions = 2
-    private static let cropTokenLimit = 1_536
-    private static let seconds = 35.0
 
     struct Evaluation {
         let viewport: CGRect
@@ -51,14 +48,40 @@ enum Refinement {
         return Evaluation(viewport: viewport, reference: reference, raster: raster, quality: quality)
     }
 
+    static func evaluateSummary(_ document: SVGDocument, prepared: Canvas.Prepared) throws -> VisualEvaluationSummary? {
+        guard let evaluation = try evaluate(document, prepared: prepared) else { return nil }
+        let allowed = evaluation.rasterRect(prepared.content.intersection(evaluation.viewport))
+        let regions = evaluation.quality.regions(in: allowed)
+        return VisualEvaluationSummary(
+            similarity: evaluation.quality.similarity,
+            heatmapPNGData: evaluation.quality.heatmapPNGData(),
+            errorRegionCount: regions.count
+        )
+    }
+
+    static func evaluateSummary(
+        _ document: SVGDocument,
+        imageData: Data,
+        alphaBackground: RGBColor = .white
+    ) throws -> VisualEvaluationSummary? {
+        let prepared = try Canvas.prepare(
+            imageData,
+            alphaBackground: (r: alphaBackground.r, g: alphaBackground.g, b: alphaBackground.b)
+        )
+        return try evaluateSummary(document, prepared: prepared)
+    }
+
     static func run(
         _ base: InferenceResult, prepared: Canvas.Prepared,
+        budget: RefineBudget = .init(),
         generate: (_ crop: CGRect, _ tokens: Int, _ deadline: Double) -> InferenceResult?,
         update: (InferenceUpdate) -> Void
     ) -> InferenceResult {
         guard base.status == .complete else { return base }
         let started = ProcessInfo.processInfo.systemUptime
-        let deadline = started + seconds
+        let deadline = started + max(1, budget.timeoutSeconds)
+        let maxRegions = max(0, budget.maxRegions)
+        let cropTokenLimit = max(1, budget.cropTokenLimit)
         var document = base.document
         var tokens = base.metrics.tokens
         var loops = base.metrics.loops
@@ -124,13 +147,151 @@ enum Refinement {
             // The last accepted document is already valid and fully rendered.
         }
         let elapsed = base.metrics.elapsed + ProcessInfo.processInfo.systemUptime - started
-        let metrics = InferenceMetrics(tokens: tokens, elapsed: elapsed,
-                                       tps: decodeTime > 0 ? Double(decodeTokens) / decodeTime : 0,
-                                       firstToken: base.metrics.firstToken, peakBytes: peak,
-                                       rssBytes: InferenceMetrics.processPeakRSS,
-                                       loops: loops, recoveries: recovering, similarity: similarity,
-                                       refinementAttempts: attempts, refinements: accepted)
+        let metrics = InferenceMetrics(
+            tokens: tokens,
+            elapsed: elapsed,
+            tps: decodeTime > 0 ? Double(decodeTokens) / decodeTime : 0,
+            firstToken: base.metrics.firstToken,
+            peakBytes: peak,
+            rssBytes: InferenceMetrics.processPeakRSS,
+            loops: loops,
+            recoveries: recovering,
+            similarity: similarity,
+            refinementAttempts: attempts,
+            refinements: accepted,
+            tokenBudget: base.metrics.tokenBudget,
+            resumedFromTokens: base.metrics.resumedFromTokens,
+            usedVisualCache: base.metrics.usedVisualCache,
+            kvCacheBytes: base.metrics.kvCacheBytes,
+            elementCount: document.elementCount,
+            drawingCount: document.drawingCount
+        )
         return InferenceResult(status: Task.isCancelled ? .stopped : base.status, document: document, metrics: metrics)
+    }
+
+    static func refineManualRegion(
+        _ baseline: SVGDocument,
+        prepared: Canvas.Prepared,
+        normalizedRegion: CGRect,
+        cropTokenLimit: Int,
+        timeout: Double,
+        generate: (_ crop: CGRect, _ tokens: Int, _ deadline: Double) -> InferenceResult?,
+        update: (InferenceUpdate) -> Void
+    ) -> InferenceResult {
+        let started = ProcessInfo.processInfo.systemUptime
+        let deadline = started + max(1, timeout)
+        let tokenLimit = max(1, cropTokenLimit)
+        let content = prepared.content
+        let minX = max(0.0, min(1.0, normalizedRegion.minX))
+        let minY = max(0.0, min(1.0, normalizedRegion.minY))
+        let maxX = max(minX, min(1.0, normalizedRegion.maxX))
+        let maxY = max(minY, min(1.0, normalizedRegion.maxY))
+        let rawPatch = CGRect(
+            x: content.minX + minX * content.width,
+            y: content.minY + minY * content.height,
+            width: (maxX - minX) * content.width,
+            height: (maxY - minY) * content.height
+        ).integral.intersection(content)
+
+        update(.phase(.evaluating))
+        let baselineEval = try? evaluate(baseline, prepared: prepared)
+        let baselineSimilarity = baselineEval?.quality.similarity
+        let canvas = CGRect(x: 0, y: 0, width: Canvas.edge, height: Canvas.edge)
+        let sourceAspect = content.width / content.height
+        let viewport: CGRect
+        if let baselineEval {
+            viewport = baselineEval.viewport
+        } else if let aspect = SVGComposition.aspect(of: baseline), aspect.isFinite,
+                  abs(aspect / sourceAspect - 1) <= 0.025 {
+            viewport = content
+        } else {
+            viewport = canvas
+        }
+
+        let patch = rawPatch.intersection(viewport)
+        let crop = square(covering: patch)
+        guard baseline.complete, !patch.isEmpty, !crop.isEmpty, crop.contains(patch), viewport.contains(patch) else {
+            let metrics = InferenceMetrics(
+                tokens: 0,
+                elapsed: ProcessInfo.processInfo.systemUptime - started,
+                tps: 0,
+                firstToken: nil,
+                peakBytes: nil,
+                rssBytes: InferenceMetrics.processPeakRSS,
+                loops: 0,
+                recoveries: 0,
+                similarity: baselineSimilarity,
+                refinementAttempts: 0,
+                refinements: 0,
+                tokenBudget: tokenLimit,
+                elementCount: baseline.elementCount,
+                drawingCount: baseline.drawingCount
+            )
+            return InferenceResult(status: baseline.complete ? .complete : .incomplete, document: baseline, metrics: metrics)
+        }
+
+        update(.phase(.refining))
+        guard let local = generate(crop, tokenLimit, deadline) else {
+            let status: InferenceResult.Status = Task.isCancelled ? .stopped : (baseline.complete ? .complete : .incomplete)
+            let metrics = InferenceMetrics(
+                tokens: 0,
+                elapsed: ProcessInfo.processInfo.systemUptime - started,
+                tps: 0,
+                firstToken: nil,
+                peakBytes: nil,
+                rssBytes: InferenceMetrics.processPeakRSS,
+                loops: 0,
+                recoveries: 0,
+                similarity: baselineSimilarity,
+                refinementAttempts: 1,
+                refinements: 0,
+                tokenBudget: tokenLimit,
+                elementCount: baseline.elementCount,
+                drawingCount: baseline.drawingCount
+            )
+            return InferenceResult(status: status, document: baseline, metrics: metrics)
+        }
+
+        var mergedDocument = baseline
+        var similarity = baselineSimilarity
+        var accepted = 0
+        if !Task.isCancelled, local.status == .complete, local.document.drawingCount > 0 {
+            update(.phase(.merging))
+            if let candidate = SVGComposition.replace(
+                in: baseline, with: local.document, viewport: viewport, crop: crop, patch: patch
+            ) {
+                mergedDocument = candidate
+                accepted = 1
+                update(.phase(.evaluating))
+                if let updated = try? evaluate(candidate, prepared: prepared) {
+                    similarity = updated.quality.similarity
+                }
+            }
+        }
+
+        let status: InferenceResult.Status = Task.isCancelled ? .stopped
+            : mergedDocument.complete ? .complete
+            : .incomplete
+        let metrics = InferenceMetrics(
+            tokens: local.metrics.tokens,
+            elapsed: ProcessInfo.processInfo.systemUptime - started,
+            tps: local.metrics.tps,
+            firstToken: local.metrics.firstToken,
+            peakBytes: local.metrics.peakBytes,
+            rssBytes: InferenceMetrics.processPeakRSS,
+            loops: local.metrics.loops,
+            recoveries: local.metrics.recoveries,
+            similarity: similarity,
+            refinementAttempts: 1,
+            refinements: accepted,
+            tokenBudget: tokenLimit,
+            resumedFromTokens: 0,
+            usedVisualCache: false,
+            kvCacheBytes: local.metrics.kvCacheBytes,
+            elementCount: mergedDocument.elementCount,
+            drawingCount: mergedDocument.drawingCount
+        )
+        return InferenceResult(status: status, document: mergedDocument, metrics: metrics)
     }
 
     private static func square(covering rect: CGRect) -> CGRect {

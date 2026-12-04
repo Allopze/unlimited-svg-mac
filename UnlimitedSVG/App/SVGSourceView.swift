@@ -12,23 +12,29 @@ private let sourceBackground = NSColor(name: nil) { appearance in
 struct SVGSourceView: NSViewRepresentable {
     let source: String
     let streaming: Bool
+    var editable: Bool = false
     let accessibilityTitle: String
+    var onEdit: ((String) -> Void)? = nil
 
     func makeNSView(context: Context) -> SVGSourceScrollView { SVGSourceScrollView() }
 
     func updateNSView(_ view: SVGSourceScrollView, context: Context) {
-        view.update(source: source, streaming: streaming)
+        view.update(source: source, streaming: streaming, editable: editable, onEdit: onEdit)
         view.textView.setAccessibilityLabel(accessibilityTitle)
     }
 }
 
-final class SVGSourceScrollView: NSScrollView {
+final class SVGSourceScrollView: NSScrollView, NSTextViewDelegate {
     let textView = NSTextView(usingTextLayoutManager: false)
     private lazy var lineNumbers = SourceLineNumbers(scrollView: self, textView: textView)
     private var displayed: NSString = ""
+    private var lastExternalSource: String = ""
     private var syntax = SVGSourceSyntax()
     private var wasStreaming = false
     private var pendingTail = false
+    private var onEdit: ((String) -> Void)?
+    private var debounceTask: Task<Void, Never>?
+    private var applyingProgrammaticUpdate = false
 
     init() {
         super.init(frame: .zero)
@@ -40,6 +46,10 @@ final class SVGSourceScrollView: NSScrollView {
         textView.isEditable = false
         textView.isSelectable = true
         textView.isRichText = false
+        textView.allowsUndo = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
         textView.usesFindBar = true
         textView.backgroundColor = sourceBackground
         textView.textContainerInset = NSSize(width: 10, height: 12)
@@ -49,10 +59,16 @@ final class SVGSourceScrollView: NSScrollView {
                                                        height: CGFloat.greatestFiniteMagnitude)
         textView.font = SVGSourceSyntax.font
         textView.defaultParagraphStyle = SVGSourceSyntax.paragraphStyle
+        textView.typingAttributes = [
+            .font: SVGSourceSyntax.font,
+            .paragraphStyle: SVGSourceSyntax.paragraphStyle,
+            .foregroundColor: NSColor.labelColor
+        ]
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.layoutManager?.allowsNonContiguousLayout = true
+        textView.delegate = self
         documentView = textView
 
         hasVerticalRuler = true
@@ -62,12 +78,31 @@ final class SVGSourceScrollView: NSScrollView {
 
     required init?(coder: NSCoder) { nil }
 
-    func update(source: String, streaming: Bool) {
+    deinit {
+        debounceTask?.cancel()
+    }
+
+    func update(source: String, streaming: Bool, editable: Bool, onEdit: ((String) -> Void)?) {
         defer { wasStreaming = streaming }
+        self.onEdit = onEdit
+        let allowEditing = editable && !streaming
+        if textView.isEditable != allowEditing {
+            textView.isEditable = allowEditing
+            textView.allowsUndo = allowEditing
+        }
+
         let next = source as NSString
+        if source == lastExternalSource && (displayed as String) != source && !streaming {
+            return
+        }
+        lastExternalSource = source
+        if (displayed as String) == source && (textView.string as NSString) == next {
+            return
+        }
+
         let previousLength = displayed.length
         let nextLength = next.length
-        let isAppend = nextLength >= previousLength && next.compare(
+        let isAppend = streaming && nextLength >= previousLength && next.compare(
             displayed as String, options: .literal, range: NSRange(location: 0, length: previousLength)
         ) == .orderedSame
         guard !isAppend || nextLength != previousLength, let storage = textView.textStorage else { return }
@@ -79,13 +114,19 @@ final class SVGSourceScrollView: NSScrollView {
         let start = isAppend ? previousLength : 0
         let suffix = next.substring(from: start)
         let characters = Array(suffix.utf16)
+
+        applyingProgrammaticUpdate = true
+        defer { applyingProgrammaticUpdate = false }
+
         if !isAppend {
             syntax = SVGSourceSyntax()
             lineNumbers.reset()
         }
         lineNumbers.append(characters, at: start)
         let styled = syntax.highlight(suffix, characters: characters)
-        storage.replaceCharacters(in: NSRange(location: start, length: previousLength - start), with: styled)
+        storage.beginEditing()
+        storage.replaceCharacters(in: NSRange(location: start, length: storage.length - start), with: styled)
+        storage.endEditing()
         displayed = next
         lineNumbers.needsDisplay = true
 
@@ -98,6 +139,40 @@ final class SVGSourceScrollView: NSScrollView {
             needsLayout = true
         } else if !isAppend {
             scroll(to: viewport.origin)
+        }
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard !applyingProgrammaticUpdate, textView.isEditable, let storage = textView.textStorage else { return }
+        let current = textView.string
+        let next = current as NSString
+        displayed = next
+
+        let selectedRanges = textView.selectedRanges
+        let characters = Array(current.utf16)
+        syntax = SVGSourceSyntax()
+        lineNumbers.reset()
+        lineNumbers.append(characters, at: 0)
+        let ranges = syntax.tokenRanges(characters: characters)
+
+        storage.beginEditing()
+        storage.setAttributes([
+            .font: SVGSourceSyntax.font,
+            .paragraphStyle: SVGSourceSyntax.paragraphStyle,
+            .foregroundColor: NSColor.labelColor
+        ], range: NSRange(location: 0, length: storage.length))
+        for (range, color) in ranges {
+            storage.addAttribute(.foregroundColor, value: color, range: range)
+        }
+        storage.endEditing()
+        textView.selectedRanges = selectedRanges
+        lineNumbers.needsDisplay = true
+
+        debounceTask?.cancel()
+        let callback = onEdit
+        debounceTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+            callback?(current)
         }
     }
 
@@ -230,23 +305,30 @@ private struct SVGSourceSyntax {
         let result = NSMutableAttributedString(string: source, attributes: [
             .font: Self.font, .paragraphStyle: Self.paragraphStyle, .foregroundColor: NSColor.labelColor
         ])
+        for (range, color) in tokenRanges(characters: characters) {
+            result.addAttribute(.foregroundColor, value: color, range: range)
+        }
+        return result
+    }
+
+    mutating func tokenRanges(characters: [UInt16]) -> [(NSRange, NSColor)] {
+        var ranges: [(NSRange, NSColor)] = []
         var previous = Token.text
         var start = 0
         for (index, character) in characters.enumerated() {
             let token = scan(character)
             if token != previous {
-                color(previous, from: start, to: index, in: result)
+                if previous != .text && index > start {
+                    ranges.append((NSRange(location: start, length: index - start), previous.color))
+                }
                 previous = token
                 start = index
             }
         }
-        color(previous, from: start, to: characters.count, in: result)
-        return result
-    }
-
-    private func color(_ token: Token, from start: Int, to end: Int, in result: NSMutableAttributedString) {
-        guard token != .text, end > start else { return }
-        result.addAttribute(.foregroundColor, value: token.color, range: NSRange(location: start, length: end - start))
+        if previous != .text && characters.count > start {
+            ranges.append((NSRange(location: start, length: characters.count - start), previous.color))
+        }
+        return ranges
     }
 
     private mutating func scan(_ character: UInt16) -> Token {

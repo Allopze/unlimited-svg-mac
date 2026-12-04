@@ -4,6 +4,7 @@ import UnlimitedSVGCore
 struct GenerationIsland: View {
     @Bindable var workspace: Workspace
     let compact: Bool
+    @State private var showingBudgetPopover = false
 
     var body: some View {
         let hasImage = workspace.image != nil
@@ -15,12 +16,43 @@ struct GenerationIsland: View {
                         .buttonStyle(IslandButtonStyle())
                         .help("Open Image…")
                         .disabled(workspace.busy || workspace.readingImage)
+
+                    Button {
+                        workspace.showingBatch.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "square.stack.3d.down.right")
+                            if !workspace.batch.items.isEmpty {
+                                Text("\(workspace.batch.items.count, format: .number)")
+                                    .font(.caption2.monospacedDigit())
+                            }
+                        }
+                    }
+                    .buttonStyle(IslandButtonStyle(selected: workspace.showingBatch))
+                    .help("Batch Queue")
+
                     modelMenu
-                    if hasImage { modeMenu }
+
+                    if hasImage {
+                        modeMenu
+                        budgetButton
+                        Button("Crop & Preprocess", systemImage: "crop") {
+                            workspace.isCropping.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(IslandButtonStyle(selected: workspace.isCropping || !workspace.preprocessOptions.isIdentity))
+                        .help("Crop & Preprocess")
+                        .disabled(workspace.busy)
+                    }
                 }
                 .modifier(GlassIsland())
 
-                if hasImage { GenerationControl(workspace: workspace, compact: compact) }
+                if hasImage {
+                    GenerationControl(workspace: workspace, compact: compact)
+                    if workspace.canContinue {
+                        ContinueControl(workspace: workspace, compact: compact)
+                    }
+                }
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -46,6 +78,14 @@ struct GenerationIsland: View {
 
             Button("Manage Models…", systemImage: "square.stack.3d.up") { workspace.showingModels = true }
                 .disabled(!workspace.supported || workspace.busy || workspace.entries.isEmpty)
+
+            if workspace.diagnostics?.loadedModelID != nil {
+                Button("Unload Model from RAM", systemImage: "memorychip") {
+                    workspace.unloadModelNow()
+                }
+                .disabled(workspace.working)
+            }
+
             Divider()
             SettingsLink { Label("Settings…", systemImage: "gearshape") }
         } label: {
@@ -81,12 +121,138 @@ struct GenerationIsland: View {
         .disabled(workspace.busy)
     }
 
+    private var budgetButton: some View {
+        Button {
+            showingBudgetPopover.toggle()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "gauge.with.needle")
+                if !compact {
+                    Text(verbatim: budgetLabel)
+                        .font(.caption.monospacedDigit())
+                }
+            }
+        }
+        .buttonStyle(IslandButtonStyle(selected: workspace.generationOptions.maxOutputTokens != nil || workspace.generationOptions.sampling.kind == .sampled))
+        .help("Context & Sampling Options")
+        .disabled(workspace.busy)
+        .popover(isPresented: $showingBudgetPopover, arrowEdge: .bottom) {
+            GenerationOptionsPopover(workspace: workspace)
+        }
+    }
+
+    private var budgetLabel: String {
+        if let max = workspace.generationOptions.maxOutputTokens {
+            return max >= 1000 ? "\(max / 1000)K" : "\(max)"
+        }
+        if workspace.generationOptions.allowExtendedContext {
+            return "\(workspace.generationOptions.extendedContextLimit / 1024)K"
+        }
+        return "32K"
+    }
+
     private var modeTitle: LocalizedStringKey {
         switch workspace.mode {
         case .fast: "Fast"
         case .adaptive: "Adaptive"
         case .refine: "Refine"
         }
+    }
+}
+
+private struct GenerationOptionsPopover: View {
+    @Bindable var workspace: Workspace
+
+    private var presets: [(label: String, tokens: Int?)] {
+        var list: [(String, Int?)] = [
+            ("2K", 2_048),
+            ("4K", 4_096),
+            ("8K", 8_192),
+            ("16K", 16_384),
+            ("Max (31.7K)", nil)
+        ]
+        if workspace.generationOptions.allowExtendedContext {
+            let cap = workspace.generationOptions.extendedContextLimit - 1_060
+            list.append(("Ext (\(cap / 1000)K)", cap))
+        }
+        return list
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Output Token Budget")
+                    .font(.headline)
+                HStack(spacing: 6) {
+                    ForEach(presets, id: \.label) { preset in
+                        let selected = workspace.generationOptions.maxOutputTokens == preset.tokens
+                        Button(preset.label) {
+                            workspace.generationOptions.maxOutputTokens = preset.tokens
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(selected ? .accentColor : nil)
+                        .controlSize(.small)
+                    }
+                }
+                HStack {
+                    Text("Custom Limit")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    TextField("Max", value: $workspace.generationOptions.maxOutputTokens, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                        .multilineTextAlignment(.trailing)
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Sampling")
+                    .font(.headline)
+                Picker("Sampling", selection: $workspace.generationOptions.sampling.kind) {
+                    Text("Deterministic (Greedy)").tag(SamplingConfig.Kind.greedy)
+                    Text("Variation (Sampled)").tag(SamplingConfig.Kind.sampled)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+
+                if workspace.generationOptions.sampling.kind == .sampled {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Temperature")
+                                .font(.caption)
+                            Spacer()
+                            Text(workspace.generationOptions.sampling.temperature, format: .number.precision(.fractionLength(2)))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $workspace.generationOptions.sampling.temperature, in: 0.05...1.2, step: 0.05)
+                            .controlSize(.small)
+
+                        HStack {
+                            Text("Seed (0 = random)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            TextField("0", value: $workspace.generationOptions.sampling.seed, format: .number)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 84)
+                                .multilineTextAlignment(.trailing)
+                            Button("Randomize", systemImage: "dice") {
+                                workspace.generationOptions.sampling.seed = UInt64.random(in: 1...999_999)
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 340)
     }
 }
 
@@ -125,10 +291,50 @@ private struct GenerationControl: View {
     }
 }
 
-struct CanvasControls: View {
+private struct ContinueControl: View {
     let workspace: Workspace
     let compact: Bool
+
+    var body: some View {
+        Menu {
+            Button("Continue to End", systemImage: "play.fill") {
+                workspace.continueGeneration()
+            }
+            Button("Continue +2K Tokens") {
+                workspace.continueGeneration(additionalTokens: 2_048)
+            }
+            Button("Continue +4K Tokens") {
+                workspace.continueGeneration(additionalTokens: 4_096)
+            }
+            Button("Continue +8K Tokens") {
+                workspace.continueGeneration(additionalTokens: 8_192)
+            }
+        } label: {
+            Label(compact ? "Continue" : "Continue SVG", systemImage: "forward.frame.fill")
+                .font(.callout.weight(.semibold))
+                .padding(.horizontal, 4)
+        } primaryAction: {
+            workspace.continueGeneration()
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .help("Continue generating from current SVG (⇧⌘↩)")
+    }
+}
+
+struct CanvasControls: View {
+    @Bindable var workspace: Workspace
+    let compact: Bool
     private let percent: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
+    @State private var customColor: Color = .white
+
+    private var logZoomBinding: Binding<Double> {
+        Binding(
+            get: { log2(max(0.25, min(16, workspace.zoom))) },
+            set: { workspace.setCanvasZoom(pow(2, $0)) }
+        )
+    }
 
     var body: some View {
         HStack(spacing: 3) {
@@ -139,26 +345,26 @@ struct CanvasControls: View {
                 .disabled(workspace.zoom <= 0.25 || !workspace.showsArtwork)
 
             if !compact {
-                Slider(value: Binding(get: { workspace.zoom }, set: workspace.setCanvasZoom), in: 0.25...4) {
+                Slider(value: logZoomBinding, in: -2...4) {
                     Text("Zoom")
                 }
                 .labelsHidden()
                 .controlSize(.small)
-                .frame(width: 82)
+                .frame(width: 88)
                 .help("Zoom")
                 .accessibilityValue(workspace.zoom.formatted(.percent.precision(.fractionLength(0))))
                 .disabled(!workspace.showsArtwork)
             }
 
             Menu {
-                ForEach([0.25, 0.5, 1, 2, 4], id: \.self) { zoom in
+                ForEach([0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0], id: \.self) { zoom in
                     Button { workspace.setCanvasZoom(zoom) } label: { Text(zoom, format: percent) }
                 }
             } label: {
                 IslandButtonLabel {
                     Text(workspace.zoom, format: percent)
                         .font(.caption.monospacedDigit())
-                        .frame(minWidth: 35)
+                        .frame(minWidth: 38)
                 }
             }
             .menuStyle(.borderlessButton)
@@ -173,7 +379,7 @@ struct CanvasControls: View {
                 .labelStyle(.iconOnly)
                 .buttonStyle(IslandButtonStyle())
                 .help("Zoom In")
-                .disabled(workspace.zoom >= 4 || !workspace.showsArtwork)
+                .disabled(workspace.zoom >= 16 || !workspace.showsArtwork)
 
             islandSeparator
 
@@ -183,12 +389,30 @@ struct CanvasControls: View {
                 .help("Fit to Window")
                 .disabled(!workspace.showsArtwork)
 
-            Button("Transparency Grid", systemImage: "checkerboard.rectangle") { workspace.checkerboard.toggle() }
-                .labelStyle(.iconOnly)
-                .buttonStyle(IslandButtonStyle(selected: workspace.checkerboard))
-                .accessibilityAddTraits(workspace.checkerboard ? .isSelected : [])
-                .help("Transparency Grid")
-                .disabled(!workspace.showsArtwork)
+            Menu {
+                Button("Transparency Grid", systemImage: "checkerboard.rectangle") {
+                    workspace.canvasBackground = .checkerboard
+                }
+                Button("White") { workspace.canvasBackground = .white }
+                Button("Black") { workspace.canvasBackground = .black }
+                Button("Neutral Gray") { workspace.canvasBackground = .neutralGray }
+                Divider()
+                Button("Use Dark Blue Backdrop") {
+                    workspace.canvasBackground = .custom(r: 18, g: 26, b: 42)
+                }
+                Button("Use Warm Paper Backdrop") {
+                    workspace.canvasBackground = .custom(r: 246, g: 243, b: 236)
+                }
+            } label: {
+                IslandMenuLabel(symbol: "checkerboard.rectangle") {
+                    EmptyView()
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Canvas Background")
+            .disabled(!workspace.showsArtwork)
         }
         .modifier(GlassIsland(height: 34))
         .fixedSize()
@@ -196,7 +420,7 @@ struct CanvasControls: View {
 }
 
 struct ResultActions: View {
-    let workspace: Workspace
+    @Bindable var workspace: Workspace
     let compact: Bool
     @State private var copied = false
 
@@ -214,10 +438,85 @@ struct ResultActions: View {
                                 .help(Text(mode.title))
                         }
                     }
+
+                    islandSeparator
+
+                    Button("Wireframe", systemImage: "cube.transparent") {
+                        workspace.wireframe.toggle()
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(IslandButtonStyle(selected: workspace.wireframe))
+                    .help("Wireframe Outline (⇧⌘W)")
+                    .disabled(!workspace.canPreview || workspace.showsSource)
+
+                    if workspace.visualEvaluation?.heatmapPNGData != nil {
+                        Button("Difference Heatmap", systemImage: "flame") {
+                            workspace.showHeatmap.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(IslandButtonStyle(selected: workspace.showHeatmap))
+                        .help("Toggle Error Heatmap")
+                        .disabled(!workspace.canPreview || workspace.showsSource)
+                    }
+
+                    if workspace.canPreview && !workspace.busy && !workspace.showsSource {
+                        Button("Refine Region", systemImage: "viewfinder") {
+                            workspace.isSelectingRefineRegion.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(IslandButtonStyle(selected: workspace.isSelectingRefineRegion))
+                        .help("Select Region to Refine")
+                    }
+
+                    if workspace.canUndoManualRefine {
+                        Button("Undo Region Refine", systemImage: "arrow.uturn.backward") {
+                            workspace.undoManualRefine()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(IslandButtonStyle())
+                        .help("Undo Region Refine")
+                    }
                 }
                 .modifier(GlassIsland(height: 34))
             }
+
             outputActions
+
+            HStack(spacing: 3) {
+                Button("History", systemImage: "clock.arrow.circlepath") {
+                    workspace.showingHistory.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(IslandButtonStyle(selected: workspace.showingHistory))
+                .help("Conversion History")
+                .popover(isPresented: $workspace.showingHistory, arrowEdge: .bottom) {
+                    HistoryPopoverView(
+                        store: workspace.history,
+                        currentImageData: workspace.image?.data,
+                        comparingSnapshotID: workspace.comparingSnapshot?.id,
+                        onRestore: { snap in
+                            workspace.restoreSnapshot(snap)
+                            workspace.showingHistory = false
+                        },
+                        onCompare: { snap in
+                            workspace.comparingSnapshot = snap
+                            if snap != nil && workspace.effectiveComparison == .preview {
+                                workspace.comparisonMode = .sideBySide
+                            }
+                        },
+                        onClose: { workspace.showingHistory = false }
+                    )
+                    .environment(\.locale, workspace.locale)
+                }
+
+                Button("Inspector", systemImage: "sidebar.trailing") {
+                    workspace.showingInspector.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(IslandButtonStyle(selected: workspace.showingInspector))
+                .help("Toggle SVG Inspector (⌥⌘I)")
+            }
+            .modifier(GlassIsland(height: 34))
         }
         .fixedSize()
         .task(id: workspace.copyConfirmation) {
@@ -250,18 +549,53 @@ struct ResultActions: View {
 
             if workspace.canCopy {
                 islandSeparator
-                Button(copied ? "SVG Source Copied" : "Copy SVG Source",
-                       systemImage: copied ? "checkmark" : "document.on.document", action: workspace.copy)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(IslandButtonStyle())
-                    .help(copied ? "SVG Source Copied" : "Copy SVG Source")
+                Menu {
+                    Button("Copy SVG Source") { workspace.copyAs(.svg) }
+                    Divider()
+                    Button("Copy as React JSX") { workspace.copyAs(.reactJSX) }
+                    Button("Copy as React TSX") { workspace.copyAs(.reactTSX) }
+                    Button("Copy as SwiftUI Shape") { workspace.copyAs(.swiftUIShape) }
+                    Button("Copy as Data URI") { workspace.copyAs(.dataURI) }
+                    Button("Copy as CSS Background") { workspace.copyAs(.cssBackground) }
+                } label: {
+                    IslandButtonLabel {
+                        Image(systemName: copied ? "checkmark" : "document.on.document")
+                    }
+                } primaryAction: {
+                    workspace.copy()
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help(copied ? "SVG Source Copied" : "Copy SVG Source / Code")
             }
 
-            if workspace.exportable != nil && !workspace.busy {
-                Button("Export SVG…", systemImage: "square.and.arrow.up", action: workspace.export)
-                    .labelStyle(.iconOnly)
-                    .buttonStyle(IslandButtonStyle())
-                    .help("Export SVG…")
+            if let svg = workspace.currentExportableSVG, !workspace.busy {
+                Menu {
+                    Button("Export SVG…") { workspace.exportAs(.svg) }
+                    Button("Export Vector PDF…") { workspace.exportAs(.pdf) }
+                    Divider()
+                    Button("Export PNG (1×)…") { workspace.exportAs(.png1x) }
+                    Button("Export PNG (2×)…") { workspace.exportAs(.png2x) }
+                    Button("Export PNG (3×)…") { workspace.exportAs(.png3x) }
+                } label: {
+                    IslandButtonLabel {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                } primaryAction: {
+                    workspace.export()
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Export SVG / PDF / PNG…")
+
+                Image(systemName: "arrow.up.forward.square")
+                    .font(.callout.weight(.medium))
+                    .frame(minWidth: 26, minHeight: 27)
+                    .help("Drag SVG file to Figma, Illustrator, or Finder")
+                    .draggable(SVGTransferable(
+                        filename: workspace.image?.name ?? "UnlimitedSVG",
+                        svgData: Data(svg.utf8)
+                    ))
             }
         }
         .modifier(GlassIsland(height: 34))
@@ -290,14 +624,45 @@ struct ImageInfo: View {
 }
 
 struct ResultInfo: View {
-    let workspace: Workspace
+    @Bindable var workspace: Workspace
 
     var body: some View {
         let title: LocalizedStringKey = if workspace.showsSource { "SVG Source" }
             else if workspace.previousPreview != nil { "Previous SVG" }
             else { "SVG" }
-        Text(title)
-            .modifier(CanvasInfoStyle())
+        HStack(spacing: 6) {
+            Text(title)
+            if let sim = workspace.visualEvaluation?.similarity ?? workspace.metrics?.similarity {
+                Text("·")
+                Text(sim, format: .percent.precision(.fractionLength(1)))
+                    .monospacedDigit()
+            }
+            if workspace.hasAttemptedConversion {
+                Button("Metrics", systemImage: "info.circle") {
+                    workspace.pinMetrics.toggle()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .controlSize(.mini)
+                .help("Pin or hide metrics bar")
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 7)
+        .modifier(GlassIsland(height: 24))
+        .ifLetSVG(workspace.currentExportableSVG, name: workspace.image?.name)
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func ifLetSVG(_ svg: String?, name: String?) -> some View {
+        if let svg {
+            self.draggable(SVGTransferable(filename: name ?? "UnlimitedSVG", svgData: Data(svg.utf8)))
+        } else {
+            self
+        }
     }
 }
 
@@ -314,7 +679,7 @@ private struct CanvasInfoStyle: ViewModifier {
 }
 
 struct GenerationStatus: View {
-    let workspace: Workspace
+    @Bindable var workspace: Workspace
     @State private var expiredSummary: Workspace.Activity?
 
     var body: some View {
@@ -333,9 +698,14 @@ struct GenerationStatus: View {
                     .buttonStyle(IslandButtonStyle())
                     .modifier(GlassIsland(height: 30))
             } else if workspace.busy || workspace.managing || workspace.activity == .checking ||
+                        workspace.pinMetrics ||
                         (workspace.hasAttemptedConversion && workspace.activity != .failed && workspace.activity != expiredSummary) {
                 activityIsland
-                    .allowsHitTesting(false)
+                    .onTapGesture {
+                        if workspace.hasAttemptedConversion && !workspace.busy {
+                            workspace.pinMetrics.toggle()
+                        }
+                    }
             }
         }
         .task(id: workspace.activity) {
@@ -343,8 +713,8 @@ struct GenerationStatus: View {
             let activity = workspace.activity
             let duration: Duration
             switch activity {
-            case .complete, .stopped: duration = .seconds(4)
-            case .incomplete, .repeated: duration = .seconds(8)
+            case .complete, .stopped: duration = .seconds(5)
+            case .incomplete, .repeated, .tokenLimitReached: duration = .seconds(10)
             default: return
             }
             do { try await Task.sleep(for: duration) } catch { return }
@@ -391,18 +761,49 @@ struct GenerationStatus: View {
             if let metrics = workspace.metrics, metrics.tokens > 0 || metrics.elapsed > 0 {
                 islandSeparator
                 HStack(spacing: 9) {
-                    Text("\(metrics.tokens, format: .number) tokens")
+                    if let budget = metrics.tokenBudget, budget > 0 {
+                        HStack(spacing: 4) {
+                            Text("\(metrics.tokens, format: .number)/\(budget, format: .number)")
+                            if workspace.busy {
+                                ProgressView(value: Double(min(metrics.tokens, budget)), total: Double(budget))
+                                    .frame(width: 36)
+                                    .controlSize(.mini)
+                            }
+                        }
+                    } else {
+                        Text("\(metrics.tokens, format: .number) tokens")
+                    }
+                    if metrics.usedVisualCache {
+                        Image(systemName: "bolt.fill")
+                            .foregroundStyle(.yellow)
+                            .help("Visual encoder cache reused")
+                    }
                     Text("\(metrics.tps, format: .number.precision(.fractionLength(1))) TPS")
                         .accessibilityLabel(Text("Tokens per second"))
                         .accessibilityValue(Text(metrics.tps, format: .number.precision(.fractionLength(1))))
                     Text("\(metrics.elapsed, format: .number.precision(.fractionLength(1))) s")
                         .accessibilityLabel(Text("Generation time"))
                         .accessibilityValue(Text("\(metrics.elapsed, format: .number.precision(.fractionLength(1))) s"))
+                    if let sim = workspace.visualEvaluation?.similarity ?? metrics.similarity {
+                        Text(sim, format: .percent.precision(.fractionLength(1)))
+                            .help("Visual similarity")
+                    }
+                    if let count = workspace.inspection?.drawableCount ?? (metrics.drawingCount > 0 ? metrics.drawingCount : nil) {
+                        Text("\(count, format: .number) paths")
+                    }
                     if let bytes = workspace.exportBytes {
                         let format = ByteCountFormatStyle(style: .file, spellsOutZero: false)
-                        Text(Int64(bytes), format: format)
-                            .accessibilityLabel(Text("SVG file size"))
-                            .accessibilityValue(Text(Int64(bytes), format: format))
+                        if let rawBytes = workspace.rawExportBytes, rawBytes != bytes {
+                            Text("\(Int64(rawBytes), format: format) → \(Int64(bytes), format: format)")
+                        } else {
+                            Text(Int64(bytes), format: format)
+                                .accessibilityLabel(Text("SVG file size"))
+                                .accessibilityValue(Text(Int64(bytes), format: format))
+                        }
+                    }
+                    if metrics.recoveries > 0 {
+                        Text("\(metrics.recoveries, format: .number) rec")
+                            .help("Loop/EOS recoveries")
                     }
                 }
                 .fixedSize()
@@ -420,7 +821,7 @@ struct GenerationStatus: View {
     private var statusColor: Color {
         switch workspace.activity {
         case .failed: Color(nsColor: .systemRed)
-        case .stopping, .repeated, .incomplete, .stopped: Color(nsColor: .systemOrange)
+        case .stopping, .repeated, .incomplete, .stopped, .tokenLimitReached: Color(nsColor: .systemOrange)
         case .loading, .encoding, .generating, .recovering, .evaluating, .refining, .merging: .accentColor
         case .complete: Color(nsColor: .systemGreen)
         case .ready, .checking: .secondary
@@ -537,7 +938,7 @@ extension Workspace {
 
     var hasAttemptedConversion: Bool {
         switch activity {
-        case .complete, .incomplete, .repeated, .stopped: true
+        case .complete, .incomplete, .repeated, .stopped, .tokenLimitReached: true
         case .failed: image != nil
         default: false
         }
@@ -565,6 +966,7 @@ extension Workspace {
         case .incomplete: "Incomplete SVG"
         case .repeated: "Repetition detected"
         case .stopped: "Generation stopped"
+        case .tokenLimitReached: "Token limit reached"
         case .failed: image == nil ? "Unavailable" : "Generation failed"
         }
     }
@@ -577,6 +979,8 @@ extension Workspace {
             canCopy ? "The result before the loop was kept." : "No usable SVG was generated."
         case .stopped:
             canCopy ? "The available result was kept." : nil
+        case .tokenLimitReached:
+            "Continue to finish the SVG."
         default: nil
         }
     }

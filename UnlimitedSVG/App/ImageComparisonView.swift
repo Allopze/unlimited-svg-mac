@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import UnlimitedSVGCore
 
 enum CanvasMode: String, CaseIterable, Identifiable {
@@ -20,6 +21,24 @@ enum CanvasMode: String, CaseIterable, Identifiable {
         case .sideBySide: "rectangle.split.2x1"
         case .slider: "rectangle.lefthalf.inset.filled"
         case .preview: "rectangle"
+        }
+    }
+}
+
+struct SVGTransferable: Transferable {
+    let filename: String
+    let svgData: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(exportedContentType: .svg) { item in
+            let safeName = item.filename.isEmpty ? "UnlimitedSVG" : item.filename
+            let url = FileManager.default.temporaryDirectory
+                .appending(path: "\(safeName)-\(UUID().uuidString.prefix(6)).svg")
+            try item.svgData.write(to: url, options: .atomic)
+            return SentTransferredFile(url)
+        }
+        DataRepresentation(exportedContentType: .svg) { item in
+            item.svgData
         }
     }
 }
@@ -48,21 +67,28 @@ struct ImageComparisonView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: CGSize = .zero
     @GestureState private var magnification: MagnifyGesture.Value?
+    @State private var selectionStart: CGPoint?
+    @State private var selectionCurrent: CGPoint?
+    @State private var selectedNormalizedRect: CGRect?
 
     var body: some View {
+        let comparing = workspace.comparingSnapshot.flatMap { snap in
+            (snap.sanitizedSVG ?? SVGDocument(raw: snap.rawSVG).preview).map { (snap, CanvasSVG(source: $0)) }
+        }
         let mode = workspace.effectiveComparison
         let hasResult = workspace.hasResultRegion
-        let showsSource = workspace.showsSource
+        let showsSource = workspace.showsSource && !workspace.isPeekingOriginal
         let result = workspace.preview ?? workspace.previousPreview
-        let showsOriginal = !hasResult || mode != .preview
-        let compares = hasResult && mode == .slider
-        let zoom = min(4, max(0.25, workspace.zoom * (magnification?.magnification ?? 1)))
+        let showsOriginal = workspace.isPeekingOriginal || !hasResult || mode != .preview || comparing != nil
+        let compares = !workspace.isPeekingOriginal && hasResult && mode == .slider
+        let zoom = min(16, max(0.25, workspace.zoom * (magnification?.magnification ?? 1)))
+        let heatmapData = workspace.showHeatmap ? workspace.visualEvaluation?.heatmapPNGData : nil
 
         GeometryReader { geometry in
             let layout = CanvasGeometry(
                 size: geometry.size,
-                mode: hasResult ? mode : nil,
-                originalAspect: CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight),
+                mode: workspace.isPeekingOriginal ? nil : (hasResult ? mode : nil),
+                originalAspect: comparing?.1.aspect ?? (CGFloat(image.pixelWidth) / CGFloat(image.pixelHeight)),
                 resultAspect: showsSource ? nil : result?.aspect
             )
             let anchoredPan = magnification.map {
@@ -74,36 +100,71 @@ struct ImageComparisonView: View {
 
             ZStack(alignment: .topLeading) {
                 if showsOriginal {
-                    ArtworkViewport(region: layout.original, fit: layout.originalFit, zoom: zoom, pan: pan) {
-                        Image(image.preview, scale: 1, label: Text("Original Image"))
-                            .resizable()
-                            .interpolation(.high)
-                            .background {
-                                if workspace.checkerboard && image.preview.hasTransparency {
-                                    RasterTransparencyGrid()
-                                } else if compares {
-                                    Color(nsColor: .windowBackgroundColor)
+                    if let (snap, snapSVG) = comparing, !workspace.isPeekingOriginal {
+                        SVGPreview(
+                            svg: snapSVG.source,
+                            background: workspace.canvasBackground,
+                            crop: compares ? snapSVG.comparisonCrop(for: image) : nil,
+                            viewportSize: layout.original.size,
+                            fitSize: layout.originalFit,
+                            zoom: zoom,
+                            pan: pan,
+                            wireframe: workspace.wireframe
+                        )
+                        .frame(width: layout.original.width, height: layout.original.height)
+                        .position(x: layout.original.midX, y: layout.original.midY)
+                        .allowsHitTesting(false)
+                        .overlay(alignment: .topLeading) {
+                            snapshotBanner(snap)
+                                .padding(.top, 60)
+                                .padding(.leading, 14)
+                        }
+                        .transition(.opacity)
+                    } else {
+                        ArtworkViewport(region: layout.original, fit: layout.originalFit, zoom: zoom, pan: pan) {
+                            Image(image.preview, scale: 1, label: Text("Original Image"))
+                                .resizable()
+                                .interpolation(.high)
+                                .background {
+                                    rasterBackground(compares: compares)
                                 }
-                            }
+                        }
+                        .transition(.opacity)
                     }
-                    .transition(.opacity)
                 }
 
-                if let result, !showsSource {
-                    ArtworkViewport(region: layout.result, fit: layout.resultFit, zoom: zoom, pan: pan,
-                                    revealFrom: compares ? splitX : nil) {
-                        SVGPreview(svg: result.source, checkerboard: workspace.checkerboard,
-                                   crop: compares ? result.comparisonCrop(for: image) : nil)
-                            .accessibilityRepresentation {
-                                Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
-                                    .accessibilityLabel(Text("SVG Preview"))
-                            }
+                if let result, !showsSource, !workspace.isPeekingOriginal {
+                    let visibleWidth = max(0, layout.result.maxX - (compares ? splitX : layout.result.minX))
+                    SVGPreview(
+                        svg: result.source,
+                        background: workspace.canvasBackground,
+                        crop: compares ? result.comparisonCrop(for: image) : nil,
+                        viewportSize: layout.result.size,
+                        fitSize: layout.resultFit,
+                        zoom: zoom,
+                        pan: pan,
+                        wireframe: workspace.wireframe,
+                        heatmapPNG: heatmapData,
+                        heatmapOpacity: workspace.heatmapOpacity
+                    )
+                    .frame(width: layout.result.width, height: layout.result.height)
+                    .frame(width: visibleWidth, height: layout.result.height, alignment: .trailing)
+                    .clipped()
+                    .position(x: layout.result.maxX - visibleWidth / 2, y: layout.result.midY)
+                    .allowsHitTesting(false)
+                    .accessibilityRepresentation {
+                        Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                            .accessibilityLabel(Text("SVG Preview"))
                     }
                     .transition(.opacity)
                 }
 
                 if showsOriginal || (!showsSource && result != nil) {
                     navigation(layout: layout)
+                }
+
+                if workspace.isSelectingRefineRegion, !showsSource {
+                    manualRefineOverlay(layout: layout, zoom: zoom, pan: pan)
                 }
 
                 if showsSource {
@@ -120,10 +181,26 @@ struct ImageComparisonView: View {
                         .position(x: splitX, y: reveal.midY)
                         .transition(.opacity)
                 }
+
+                if workspace.isPeekingOriginal {
+                    Text("Original Image")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .modifier(GlassIsland(height: 26))
+                        .position(x: geometry.size.width / 2, y: 74)
+                        .allowsHitTesting(false)
+                }
             }
             .coordinateSpace(.named("artwork"))
             .onChange(of: workspace.zoom) {
                 workspace.canvasPan = layout.panning(workspace.canvasPan, at: workspace.zoom)
+            }
+            .onChange(of: workspace.isSelectingRefineRegion) { _, active in
+                if !active {
+                    selectionStart = nil
+                    selectionCurrent = nil
+                    selectedNormalizedRect = nil
+                }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: hasResult)
@@ -131,53 +208,206 @@ struct ImageComparisonView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: showsSource)
     }
 
+    @ViewBuilder
+    private func rasterBackground(compares: Bool) -> some View {
+        switch workspace.canvasBackground {
+        case .checkerboard:
+            if image.preview.hasTransparency {
+                RasterTransparencyGrid()
+            } else if compares {
+                Color(nsColor: .windowBackgroundColor)
+            }
+        default:
+            if image.preview.hasTransparency || compares {
+                workspace.canvasBackground.swiftUIColor
+            }
+        }
+    }
+
+    private func snapshotBanner(_ snapshot: ConversionSnapshot) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "clock.arrow.circlepath")
+                .foregroundStyle(.secondary)
+            Text(verbatim: "\(snapshot.modelID.uppercased()) · \(snapshot.mode.capitalized)")
+                .font(.caption.weight(.medium))
+            if let sim = snapshot.similarity {
+                Text(sim, format: .percent.precision(.fractionLength(1)))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Button("Exit", systemImage: "xmark") {
+                workspace.comparingSnapshot = nil
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 8)
+        .modifier(GlassIsland(height: 28))
+    }
+
+    private func manualRefineOverlay(layout: CanvasGeometry, zoom: CGFloat, pan: CGPoint) -> some View {
+        let artworkRect = layout.artworkFrame(region: layout.original, fit: layout.originalFit, zoom: zoom, pan: pan)
+        return ZStack(alignment: .topLeading) {
+            Color.black.opacity(0.18)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 4, coordinateSpace: .named("artwork"))
+                        .onChanged { value in
+                            if selectionStart == nil {
+                                selectionStart = value.startLocation
+                            }
+                            selectionCurrent = value.location
+                        }
+                        .onEnded { value in
+                            let start = selectionStart ?? value.startLocation
+                            let end = value.location
+                            let rect = CGRect(
+                                x: min(start.x, end.x),
+                                y: min(start.y, end.y),
+                                width: abs(end.x - start.x),
+                                height: abs(end.y - start.y)
+                            ).intersection(artworkRect)
+                            selectionStart = nil
+                            selectionCurrent = nil
+                            guard rect.width >= 12, rect.height >= 12, artworkRect.width > 0, artworkRect.height > 0 else {
+                                selectedNormalizedRect = nil
+                                return
+                            }
+                            selectedNormalizedRect = CGRect(
+                                x: (rect.minX - artworkRect.minX) / artworkRect.width,
+                                y: (rect.minY - artworkRect.minY) / artworkRect.height,
+                                width: rect.width / artworkRect.width,
+                                height: rect.height / artworkRect.height
+                            )
+                        }
+                )
+
+            if let start = selectionStart, let current = selectionCurrent {
+                let rect = CGRect(
+                    x: min(start.x, current.x),
+                    y: min(start.y, current.y),
+                    width: abs(current.x - start.x),
+                    height: abs(current.y - start.y)
+                )
+                Rectangle()
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .background(Color.accentColor.opacity(0.14))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+            } else if let norm = selectedNormalizedRect {
+                let rect = CGRect(
+                    x: artworkRect.minX + norm.minX * artworkRect.width,
+                    y: artworkRect.minY + norm.minY * artworkRect.height,
+                    width: norm.width * artworkRect.width,
+                    height: norm.height * artworkRect.height
+                )
+                Rectangle()
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.14))
+                    .frame(width: rect.width, height: rect.height)
+                    .position(x: rect.midX, y: rect.midY)
+                    .allowsHitTesting(false)
+            }
+
+            HStack(spacing: 8) {
+                Text(selectedNormalizedRect == nil ? "Drag over an area on the image to refine" : "Region selected")
+                    .font(.caption.weight(.medium))
+                if let norm = selectedNormalizedRect {
+                    Button("Refine Region") {
+                        workspace.refineManualRegion(norm)
+                        selectedNormalizedRect = nil
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.small)
+                }
+                Button("Cancel") {
+                    workspace.isSelectingRefineRegion = false
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(.horizontal, 10)
+            .modifier(GlassIsland(height: 32))
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 64)
+        }
+    }
+
     private func navigation(layout: CanvasGeometry) -> some View {
-        CanvasScrollSurface(onScroll: { translation in
-            guard workspace.zoom > 1 else { return }
-            let pan = layout.panning(workspace.canvasPan, by: translation, at: workspace.zoom)
-            if pan != workspace.canvasPan { workspace.canvasPan = pan }
-        })
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 4)
+        CanvasScrollSurface(
+            onScroll: { translation in
+                guard workspace.zoom > 1 else { return }
+                let pan = layout.panning(workspace.canvasPan, by: translation, at: workspace.zoom)
+                if pan != workspace.canvasPan { workspace.canvasPan = pan }
+            },
+            onMagnifyScroll: { factor, anchor in
+                let previousZoom = workspace.zoom
+                let previousPan = workspace.canvasPan
+                workspace.setCanvasZoom(previousZoom * factor)
+                workspace.canvasPan = layout.magnifiedPan(
+                    previousPan, from: previousZoom, to: workspace.zoom, anchor: anchor
+                )
+            }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 4)
                 .updating($drag) { value, translation, _ in translation = value.translation }
                 .onEnded { value in
                     workspace.canvasPan = layout.panning(workspace.canvasPan, by: value.translation, at: workspace.zoom)
                 },
-                isEnabled: workspace.zoom > 1
-            )
-            .simultaneousGesture(MagnifyGesture()
+            isEnabled: workspace.zoom > 1 && !workspace.isSelectingRefineRegion
+        )
+        .simultaneousGesture(
+            MagnifyGesture()
                 .updating($magnification) { value, state, _ in state = value }
                 .onEnded { value in
                     let previousZoom = workspace.zoom
                     let previousPan = workspace.canvasPan
                     workspace.setCanvasZoom(workspace.zoom * value.magnification)
-                    workspace.canvasPan = layout.magnifiedPan(previousPan, from: previousZoom,
-                                                               to: workspace.zoom, anchor: value.startLocation)
+                    workspace.canvasPan = layout.magnifiedPan(
+                        previousPan, from: previousZoom, to: workspace.zoom, anchor: value.startLocation
+                    )
                 }
-            )
-            .accessibilityHidden(true)
+        )
+        .accessibilityHidden(true)
     }
 }
 
 private struct CanvasScrollSurface: NSViewRepresentable {
     let onScroll: (CGSize) -> Void
+    let onMagnifyScroll: (CGFloat, CGPoint) -> Void
 
     func makeNSView(context: Context) -> EventView { EventView() }
 
     func updateNSView(_ view: EventView, context: Context) {
         view.onScroll = onScroll
+        view.onMagnifyScroll = onMagnifyScroll
     }
 
     final class EventView: NSView {
         var onScroll: ((CGSize) -> Void)?
+        var onMagnifyScroll: ((CGFloat, CGPoint) -> Void)?
 
         override func scrollWheel(with event: NSEvent) {
-            guard event.hasPreciseScrollingDeltas else {
-                super.scrollWheel(with: event)
+            if event.modifierFlags.contains(.command) {
+                let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 12
+                guard delta != 0 else { return }
+                let factor = max(0.75, min(1.35, 1 + delta * 0.008))
+                let local = convert(event.locationInWindow, from: nil)
+                let flipped = CGPoint(x: local.x, y: bounds.height - local.y)
+                onMagnifyScroll?(factor, flipped)
                 return
             }
-            onScroll?(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+
+            if event.hasPreciseScrollingDeltas {
+                onScroll?(CGSize(width: event.scrollingDeltaX, height: event.scrollingDeltaY))
+            } else {
+                onScroll?(CGSize(width: event.scrollingDeltaX * 12, height: event.scrollingDeltaY * 12))
+            }
         }
     }
 }
@@ -213,6 +443,17 @@ private struct CanvasGeometry {
 
         extent = CGSize(width: mode == .preview ? resultFit.width : max(originalFit.width, resultFit.width),
                         height: mode == .preview ? resultFit.height : max(originalFit.height, resultFit.height))
+    }
+
+    func artworkFrame(region: CGRect, fit: CGSize, zoom: CGFloat, pan: CGPoint) -> CGRect {
+        let w = fit.width * zoom
+        let h = fit.height * zoom
+        return CGRect(
+            x: region.midX + region.width * pan.x - w / 2,
+            y: region.midY + region.height * pan.y - h / 2,
+            width: w,
+            height: h
+        )
     }
 
     func panning(_ current: CGPoint, by translation: CGSize = .zero, at zoom: CGFloat) -> CGPoint {
@@ -315,8 +556,57 @@ private struct CanvasSource: View {
     let workspace: Workspace
 
     var body: some View {
-        SVGSourceView(source: workspace.exportable ?? workspace.raw, streaming: workspace.busy,
-                      accessibilityTitle: workspace.text("SVG Source"))
+        VStack(spacing: 0) {
+            if !workspace.busy {
+                HStack(spacing: 8) {
+                    if workspace.sourceEditError {
+                        Label("Invalid XML — keeping last valid preview", systemImage: "exclamationmark.triangle")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    } else if workspace.hasEditedSource {
+                        Label("Edited", systemImage: "pencil")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("SVG Source")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if workspace.hasEditedSource, workspace.exportable != nil {
+                        Button("Format") {
+                            if let formatted = workspace.exportable {
+                                workspace.applySourceEdit(formatted)
+                                workspace.hasEditedSource = false
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                    if workspace.canContinue {
+                        Button("Continue from Here", systemImage: "play.fill") {
+                            workspace.continueGeneration(fromEditedSource: true)
+                        }
+                        .buttonStyle(.glassProminent)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.bar)
+                Divider()
+            }
+
+            SVGSourceView(
+                source: workspace.currentSourceForView,
+                streaming: workspace.busy,
+                editable: !workspace.busy,
+                accessibilityTitle: workspace.text("SVG Source"),
+                onEdit: { edited in
+                    workspace.applySourceEdit(edited)
+                }
+            )
+        }
     }
 }
 

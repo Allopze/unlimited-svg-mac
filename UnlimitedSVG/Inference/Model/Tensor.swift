@@ -58,8 +58,8 @@ struct Tensor {
     func sigmoid() -> Tensor { Tensor(MLX.sigmoid(value)) }
     func swiglu(_ up: Tensor) -> Tensor { Tensor(Self.swiglu(value, up.value)) }
     func gelu() -> Tensor { Tensor(Self.gelu(value)) }
-    func rope(_ dims: Int, offset: Int) -> Tensor {
-        Tensor(MLXFast.RoPE(value, dimensions: dims, traditional: false, base: 10000, scale: 1, offset: offset))
+    func rope(_ dims: Int, offset: Int, base: Float = 10000, scale: Float = 1) -> Tensor {
+        Tensor(MLXFast.RoPE(value, dimensions: dims, traditional: false, base: base, scale: scale, offset: offset))
     }
     func einsum(_ equation: String, _ rhs: Tensor) -> Tensor { Tensor(MLX.einsum(equation, value, rhs.value)) }
     static func attention(_ q: Tensor, _ k: Tensor, _ v: Tensor, scale: Float,

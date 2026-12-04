@@ -30,11 +30,33 @@ struct KVCache {
 }
 
 struct Decoder {
+    struct RoPEConfig: Equatable, Sendable {
+        let base: Float
+        let scale: Float
+
+        static let native = Self(base: 10000, scale: 1)
+
+        static func extended(contextLimit: Int) -> Self {
+            guard contextLimit > ModelConfiguration.context else { return .native }
+            let ratio = Float(contextLimit) / Float(ModelConfiguration.context)
+            let base = 10000 * pow(ratio, 128.0 / 126.0)
+            return Self(base: base, scale: 1)
+        }
+    }
+
     let weights: Checkpoint
+    let rope: RoPEConfig
     private var caches = Array(repeating: KVCache(), count: ModelConfiguration.decoderDepth)
     private(set) var offset = 0
 
-    init(_ weights: Checkpoint) { self.weights = weights }
+    var estimatedKVCacheBytes: Int64 {
+        Int64(offset) * Int64(ModelConfiguration.decoderDepth) * 10 * 128 * 2 * 2
+    }
+
+    init(_ weights: Checkpoint, rope: RoPEConfig = .native) {
+        self.weights = weights
+        self.rope = rope
+    }
 
     // The caller drains the stream before reusing slots. Each layer exposes only
     // the range through the new end on its next append.
@@ -51,8 +73,8 @@ struct Decoder {
             let key = "language_model.model.layers.\(layer)"
             let attnKey = key + ".self_attn"
             let x = weights.rmsNorm(hidden, key + ".input_layernorm")
-            let q = heads(x, attnKey + ".q_proj").rope(128, offset: offset)
-            let k = heads(x, attnKey + ".k_proj").rope(128, offset: offset)
+            let q = heads(x, attnKey + ".q_proj").rope(128, offset: offset, base: rope.base, scale: rope.scale)
+            let k = heads(x, attnKey + ".k_proj").rope(128, offset: offset, base: rope.base, scale: rope.scale)
             let v = heads(x, attnKey + ".v_proj")
             let (keys, values) = caches[layer].append(k, v, at: offset)
             let out = Tensor.attention(q, keys, values, scale: 1 / sqrtf(128), causal: length > 1)
@@ -72,6 +94,27 @@ struct Decoder {
 
     mutating func forward(token: Tensor, checkCancelled: () throws -> Void) throws -> Tensor {
         try forward(weights.embed(token.reshape(1, 1)), checkCancelled: checkCancelled)
+    }
+
+    mutating func forwardPrefill(tokens: [Int32], chunkSize: Int = 512,
+                                 checkCancelled: () throws -> Void) throws -> Tensor {
+        precondition(!tokens.isEmpty)
+        precondition(chunkSize > 0)
+        var result: Tensor?
+        var start = 0
+        while start < tokens.count {
+            try checkCancelled()
+            let end = min(start + chunkSize, tokens.count)
+            let chunk = Array(tokens[start..<end])
+            let embedded = weights.embed(Tensor(chunk, [1, chunk.count]))
+            let hidden = try forward(embedded, checkCancelled: checkCancelled)
+            if end < tokens.count {
+                hidden.eval()
+            }
+            result = hidden
+            start = end
+        }
+        return result!
     }
 
     func logits(_ hidden: Tensor) -> Tensor { weights.linear(hidden, "language_model.lm_head") }

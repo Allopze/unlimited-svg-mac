@@ -6,8 +6,11 @@ enum Canvas {
     static let edge = ModelConfiguration.canvas
     private static let coefficientBits = 22
 
-    static func pixels(from data: Data) throws -> [UInt8] {
-        try prepare(data).pixels
+    static func pixels(
+        from data: Data,
+        alphaBackground: (r: UInt8, g: UInt8, b: UInt8) = (255, 255, 255)
+    ) throws -> [UInt8] {
+        try prepare(data, alphaBackground: alphaBackground).pixels
     }
 
     static func contentRect(width: Int, height: Int) -> CGRect {
@@ -38,7 +41,10 @@ enum Canvas {
         }
     }
 
-    static func prepare(_ data: Data) throws -> Prepared {
+    static func prepare(
+        _ data: Data,
+        alphaBackground: (r: UInt8, g: UInt8, b: UInt8) = (255, 255, 255)
+    ) throws -> Prepared {
         guard data.count <= 32 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -49,7 +55,7 @@ enum Canvas {
               image.width == width, image.height == height else {
             throw InferenceError.invalidImage
         }
-        let raster = try decode(image)
+        let raster = try decode(image, alphaBackground: alphaBackground)
         let orientation = props[kCGImagePropertyOrientation] as? Int ?? 1
         let swapAxes = (5...8).contains(orientation)
         let w = swapAxes ? height : width
@@ -74,8 +80,13 @@ enum Canvas {
                     let b = (y * w + x) * 3
                     if raster.straightAlpha {
                         let alpha = Int(source[a + 3])
-                        let white = 255 * (255 - alpha)
-                        for c in 0..<3 { rgb[b + c] = UInt8((Int(source[a + c]) * alpha + white + 127) / 255) }
+                        let inv = 255 - alpha
+                        let bgR = Int(alphaBackground.r) * inv
+                        let bgG = Int(alphaBackground.g) * inv
+                        let bgB = Int(alphaBackground.b) * inv
+                        rgb[b] = UInt8((Int(source[a]) * alpha + bgR + 127) / 255)
+                        rgb[b + 1] = UInt8((Int(source[a + 1]) * alpha + bgG + 127) / 255)
+                        rgb[b + 2] = UInt8((Int(source[a + 2]) * alpha + bgB + 127) / 255)
                     } else {
                         rgb[b] = source[a]
                         rgb[b + 1] = source[a + 1]
@@ -98,14 +109,17 @@ enum Canvas {
         return Prepared(pixels: canvas, content: frame)
     }
 
-    private struct Raster {
+    struct Raster {
         let bytes: Data
         let rowBytes: Int
         let stride: Int
         let straightAlpha: Bool
     }
 
-    private static func decode(_ image: CGImage) throws -> Raster {
+    static func decode(
+        _ image: CGImage,
+        alphaBackground: (r: UInt8, g: UInt8, b: UInt8) = (255, 255, 255)
+    ) throws -> Raster {
         let order = image.bitmapInfo.intersection(.byteOrderMask)
         let rgb24 = image.bitsPerPixel == 24 && image.alphaInfo == .none
         let rgb32 = image.bitsPerPixel == 32 && (image.alphaInfo == .last || image.alphaInfo == .noneSkipLast)
@@ -126,7 +140,12 @@ enum Canvas {
             throw InferenceError.insufficientMemory
         }
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        ctx.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+        ctx.setFillColor(
+            red: CGFloat(alphaBackground.r) / 255,
+            green: CGFloat(alphaBackground.g) / 255,
+            blue: CGFloat(alphaBackground.b) / 255,
+            alpha: 1
+        )
         ctx.fill(rect)
         ctx.interpolationQuality = .none
         ctx.draw(image, in: rect)
